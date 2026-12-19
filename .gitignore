@@ -1,2 +1,5 @@
 .history/
 settings.local.json
+# Controle local do exercício
+_exercicio/
+CLAUDE.local.md
