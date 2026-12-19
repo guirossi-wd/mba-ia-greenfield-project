@@ -50,6 +50,7 @@ Inherited constraints (not reopened): `phase-01-configuracao-base/TD-01..TD-04` 
 **Recommendation:** **Option A (BullMQ on Redis)** — it is the only option that gives job semantics (attempts, exponential backoff, deterministic `jobId`) out of the box with an official NestJS module, and it adds the dedicated queue service the phase requires. The transactional-enqueue advantage of B and D is covered by the idempotent completion endpoint of TD-06. Server image: `valkey/valkey` or `redis` (BullMQ supports Redis 6.2+ and compatible servers such as Valkey); image and tag pinned in `library-refs.md`.
 
 **Decision:** A (BullMQ on Redis/Valkey)
+**Libraries:** @nestjs/bullmq, bullmq, ioredis
 
 ---
 
@@ -86,6 +87,7 @@ Inherited constraints (not reopened): `phase-01-configuracao-base/TD-01..TD-04` 
 **Recommendation:** **Option A (MinIO via `cgr.dev/chainguard/minio`), pinned by digest** — it keeps the storage named by the plan with no API surprise, and the risk of an archived upstream is acceptable for a local development stand-in of S3 (production targets AWS S3). The code depends only on the S3 API through `@aws-sdk/client-s3`, so switching to C or D later changes one Compose service, not the application. Bucket creation must not depend on `minio/mc` (no longer pullable): create the bucket from the application on startup or from a one-shot init container (decided at plan level). Confirm that the image pulls and serves presigned multipart in `plan-resolve` before fixing it in `library-refs.md`.
 
 **Decision:** A (MinIO via Chainguard image, pinned by digest)
+**Libraries:** @aws-sdk/client-s3
 
 ---
 
@@ -117,6 +119,7 @@ Inherited constraints (not reopened): `phase-01-configuracao-base/TD-01..TD-04` 
 **Recommendation:** **Option A** — one private bucket keyed by the internal video UUID keeps provisioning and cleanup trivial, and keys are server-generated only. Original filename and MIME are stored as columns, not in the key. Option B only pays off when thumbnails become public, which is a Phase 04/05 concern.
 
 **Decision:** A (one bucket, `videos/{videoId}/...`)
+**Libraries:** —
 
 ---
 
@@ -148,6 +151,7 @@ Inherited constraints (not reopened): `phase-01-configuracao-base/TD-01..TD-04` 
 **Recommendation:** **Option A** — it is the only option that keeps both the Docker networking rule and directly usable client URLs. The public endpoint is documented as a conscious, signing-only exception to the `localhost` rule (`STORAGE_PUBLIC_ENDPOINT=http://localhost:9000` in `.env.example`). Path-style addressing (`forcePathStyle: true`) is required for the local server. E2E tests that upload parts replace the URL origin with the internal endpoint before the PUT; the signature stays valid when the server is configured to accept the original host, which must be verified in the spike of TD-02 (if it is not, the e2e runs the client step against `STORAGE_PUBLIC_ENDPOINT` from a container with `extra_hosts`).
 
 **Decision:** A (internal client + signing-only public client)
+**Libraries:** @aws-sdk/client-s3, @aws-sdk/s3-request-presigner
 
 ---
 
@@ -184,6 +188,7 @@ Inherited constraints (not reopened): `phase-01-configuracao-base/TD-01..TD-04` 
 **Recommendation:** **Option A** — it is the only option that meets both "no impact on the system" and "resume after failure" with the stack's own primitives. Parameters: max size `10 * 1024^3` bytes; fixed part size of 100MiB (10GiB / 100MiB = 103 parts, far below the 10,000 limit, and above the 5MiB minimum); presigned URL expiry 1h, renewable by calling the parts endpoint again; declared MIME restricted to `video/*`, the real format confirmed by `ffprobe` (TD-09). E2E tests use a small file with a single part (the last part may be below 5MiB). Part size and the size limit are configurable through env.
 
 **Decision:** A (presigned S3 multipart, 100MiB parts, resumable)
+**Libraries:** @aws-sdk/client-s3, @aws-sdk/s3-request-presigner
 
 ---
 
@@ -215,6 +220,7 @@ Inherited constraints (not reopened): `phase-01-configuracao-base/TD-01..TD-04` 
 **Recommendation:** **Option A** — it gives at-least-once enqueueing with no new component, and the deterministic job id makes the retry safe. The worker must also be idempotent: it reprocesses safely (overwrites the thumbnail key, rewrites metadata) and ignores jobs whose video is not in `processing`.
 
 **Decision:** A (idempotent completion, `jobId = videoId`)
+**Libraries:** @nestjs/bullmq
 
 ---
 
@@ -243,9 +249,10 @@ Inherited constraints (not reopened): `phase-01-configuracao-base/TD-01..TD-04` 
 - **Pros:** Smallest scope.
 - **Cons:** Orphan parts accumulate whenever a client disappears.
 
-**Recommendation:** **Option C plus the lifecycle rule of Option A when the local server supports it** — automatic database cleanup of drafts belongs naturally with Phase 04's video management (deleting videos), while the lifecycle rule closes the cost leak with one line of bucket configuration. If the lifecycle rule is not supported by the TD-02 image, keep C and register the scheduled cleanup as a follow-up task.
+**Recommendation:** **Option C** — plus the lifecycle rule of Option A when the local server supports it; automatic database cleanup of drafts belongs naturally with Phase 04's video management (deleting videos), while the lifecycle rule closes the cost leak with one line of bucket configuration. If the lifecycle rule is not supported by the TD-02 image, keep C and register the scheduled cleanup as a follow-up task.
 
 **Decision:** C + lifecycle rule (abort endpoint; DB cleanup deferred)
+**Libraries:** @aws-sdk/client-s3
 
 ---
 
@@ -277,6 +284,7 @@ Inherited constraints (not reopened): `phase-01-configuracao-base/TD-01..TD-04` 
 **Recommendation:** **Option A** — the diagram's separate container is satisfied without duplicating the persistence and storage layers, and the Definition of Done keeps running in a single project. The worker's processor module is imported only by `WorkerModule`; the API imports only the queue producer.
 
 **Decision:** A (separate Compose service, same codebase, application context)
+**Libraries:** @nestjs/bullmq
 
 ---
 
@@ -308,6 +316,7 @@ Inherited constraints (not reopened): `phase-01-configuracao-base/TD-01..TD-04` 
 **Recommendation:** **Option A** — a typed adapter over `spawn` is a few dozen lines, has no abandoned dependency, and the Docker image already controls the FFmpeg version. Policies: metadata persisted = duration (seconds, decimal), width, height, video codec, audio codec, container format, bitrate and size; thumbnail = JPEG, 1280px wide keeping aspect ratio, frame at 10% of the duration capped at 10s (frame 0 for videos shorter than 1s); an input with no video stream is an unrecoverable failure (TD-13).
 
 **Decision:** A (`spawn` adapter over system binaries)
+**Libraries:** —
 
 ---
 
@@ -339,6 +348,7 @@ Inherited constraints (not reopened): `phase-01-configuracao-base/TD-01..TD-04` 
 **Recommendation:** **Option A** — it is the only option whose cost does not scale with file size, which is what makes 10GB inputs viable in the worker. A fallback to B is not planned; if a format fails over HTTP it fails as a recoverable error and retries.
 
 **Decision:** A (presigned GET URL as FFmpeg input)
+**Libraries:** @aws-sdk/s3-request-presigner
 
 ---
 
@@ -375,6 +385,7 @@ Inherited constraints (not reopened): `phase-01-configuracao-base/TD-01..TD-04` 
 **Recommendation:** **Option A** — it meets "short and never conflicting" with no dependency, keeps internal keys private, and the shape (`[0-9A-Za-z]{11}`) is easy to validate in both API routes and future frontend routes. The public id is generated at pre-registration (`POST /videos`), so the URL exists from the draft on.
 
 **Decision:** A (11-char base62 random, unique index, retry)
+**Libraries:** —
 
 ---
 
@@ -411,6 +422,7 @@ Inherited constraints (not reopened): `phase-01-configuracao-base/TD-01..TD-04` 
 **Recommendation:** **Option A** — it keeps delivery off the API, works with the existing Bearer + BFF model, and satisfies streaming through native `Range`/`206` from the storage. URL expiry: 1h for streaming, 15min for download (configurable). Both endpoints answer only for `ready` videos (`409` otherwise, per the error envelope of `phase-02-auth/TD-07`). Option B can be added in Phase 05 for anonymous playback if useful.
 
 **Decision:** A (presigned GET URL in JSON, `Range`/206 from storage)
+**Libraries:** @aws-sdk/s3-request-presigner
 
 ---
 
@@ -442,6 +454,7 @@ Inherited constraints (not reopened): `phase-01-configuracao-base/TD-01..TD-04` 
 **Recommendation:** **Option A** — it is the cycle the phase asks for, keeps processing and publication orthogonal for Phase 04, and puts retry policy where the queue already handles it. Allowed transitions enforced in the service: `draft → processing` (completion), `processing → ready | failed` (worker), `failed → processing` only through a re-process action, which is out of scope for this phase.
 
 **Decision:** A (`draft/processing/ready/failed` + `failure_reason`, 3 attempts)
+**Libraries:** @nestjs/bullmq
 
 ---
 
@@ -473,6 +486,7 @@ Inherited constraints (not reopened): `phase-01-configuracao-base/TD-01..TD-04` 
 **Recommendation:** **Option A** — Phase 03 videos are unpublished by definition, and opening access before Phase 04's publication flow would expose drafts. Ownership is checked in the service layer on every operation (resolve the caller's channel, filter by `channel_id`).
 
 **Decision:** A (owner only)
+**Libraries:** —
 
 ---
 
@@ -504,6 +518,7 @@ Inherited constraints (not reopened): `phase-01-configuracao-base/TD-01..TD-04` 
 **Recommendation:** **Option A** — one image and one test command keep the Definition of Done unchanged, while the worker, storage and queue are exercised for real. A 10GB file is not uploaded in tests: capacity is proven by the part-size arithmetic of TD-05 plus a size-limit rejection test, and a manual smoke test with a 1–2GB file is documented.
 
 **Decision:** A (FFmpeg in shared image, real infra, e2e polls worker)
+**Libraries:** —
 
 ---
 
