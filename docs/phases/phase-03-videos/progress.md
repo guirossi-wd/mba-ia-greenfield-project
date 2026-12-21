@@ -1,7 +1,7 @@
 # phase-03-videos — Progress
 
 **Status:** in_progress
-**SIs:** 2/12 completed
+**SIs:** 3/12 completed
 
 ### SI-03.1 — Infra: dependências, serviços de storage e fila no Compose e FFmpeg na imagem
 - **Status:** completed
@@ -26,9 +26,14 @@
   - **Testes rodados direto no container,** sem subagente, porque a saída era curta.
 
 ### SI-03.3 — Criar a entidade Video e a migration
-- **Status:** pending
-- **Tests:** pending
-- **Observations:** none
+- **Status:** completed
+- **Tests:** 9 passing (video.entity.integration-spec 7, migrations.integration-spec 2); tsc 0; eslint 0 nos arquivos tocados; migration:run, migration:revert e migration:run conferidos no banco de desenvolvimento
+- **Observations:**
+  - **Relação sem lado inverso:** a regra nestjs-entities.md pede os dois lados da relação, mas o plano (TD-14) manda não criar propriedade inversa em Channel nesta fase; seguido o plano.
+  - **Unicidade do public_id por índice único:** @Index({ unique: true }) gera o índice único (public_id) que o Data Model pede, em vez de uma constraint UQ.
+  - **Um transformer para bigint e numeric:** o mesmo ValueTransformer converte file_size, bitrate e duration_seconds com Number() e preserva null; o teste confere que colunas nulas não viram 0.
+  - **Migration gerada pela CLI** (1797862086301-CreateVideos) e formatada com o prettier; o diff só contém a tabela videos.
+  - **Migration aplicada no banco de desenvolvimento:** cleanAllTables agora apaga videos, então as suítes que o usam exigem a migration aplicada (ou o synchronize do próprio teste).
 
 ### SI-03.4 — Endpoint POST /videos: pré-cadastro do rascunho e início do upload multipart
 - **Status:** pending
