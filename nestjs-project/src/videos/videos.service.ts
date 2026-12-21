@@ -33,6 +33,17 @@ import { Video, VideoStatus } from './entities/video.entity';
 import { generatePublicId } from './public-id';
 import { PUBLIC_ID, THUMBNAIL_URL_EXPIRY_SECONDS } from './videos.constants';
 
+// Metadata extracted by the worker; written together with the ready status.
+export interface ProcessedVideoMetadata {
+  durationSeconds: number;
+  width: number;
+  height: number;
+  videoCodec: string;
+  audioCodec: string | null;
+  containerFormat: string;
+  bitrate: number | null;
+}
+
 @Injectable()
 export class VideosService {
   private readonly logger = new Logger(VideosService.name);
@@ -208,6 +219,42 @@ export class VideosService {
 
     await this.videoProcessingProducer.enqueue(video.id);
     return { publicId, status: VideoStatus.PROCESSING };
+  }
+
+  findForProcessing(id: string): Promise<Video | null> {
+    return this.videoRepository.findOneBy({
+      id,
+      status: VideoStatus.PROCESSING,
+    });
+  }
+
+  // Each worker transition is conditioned on processing, so a redelivered job never rewrites a final state.
+  async markReady(
+    id: string,
+    metadata: ProcessedVideoMetadata,
+  ): Promise<boolean> {
+    const result = await this.videoRepository.update(
+      { id, status: VideoStatus.PROCESSING },
+      {
+        status: VideoStatus.READY,
+        duration_seconds: metadata.durationSeconds,
+        width: metadata.width,
+        height: metadata.height,
+        video_codec: metadata.videoCodec,
+        audio_codec: metadata.audioCodec,
+        container_format: metadata.containerFormat,
+        bitrate: metadata.bitrate,
+      },
+    );
+    return Boolean(result.affected);
+  }
+
+  async markFailed(id: string, reason: string): Promise<boolean> {
+    const result = await this.videoRepository.update(
+      { id, status: VideoStatus.PROCESSING },
+      { status: VideoStatus.FAILED, failure_reason: reason },
+    );
+    return Boolean(result.affected);
   }
 
   private toResponse(

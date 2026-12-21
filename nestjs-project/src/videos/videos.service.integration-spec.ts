@@ -23,6 +23,7 @@ import { User } from '../users/entities/user.entity';
 import { VIDEO_PROCESSING_QUEUE } from '../video-processing/video-processing.constants';
 import type { CreateVideoDto } from './dto/create-video.dto';
 import { Video, VideoStatus } from './entities/video.entity';
+import { generatePublicId } from './public-id';
 import { VideosModule } from './videos.module';
 import { VideosService } from './videos.service';
 
@@ -261,5 +262,92 @@ describe('VideosService (integration)', () => {
       const job = await queue.getJob(video.id);
       expect(job?.data).toEqual({ videoId: video.id });
     });
+  });
+  describe('worker transitions', () => {
+    const metadata = {
+      durationSeconds: 12.5,
+      width: 1920,
+      height: 1080,
+      videoCodec: 'h264',
+      audioCodec: 'aac',
+      containerFormat: 'mov,mp4,m4a,3gp,3g2,mj2',
+      bitrate: 5_000_000,
+    };
+
+    async function insertVideo(status: VideoStatus): Promise<Video> {
+      return videoRepository.save({
+        channel_id: channel.id,
+        public_id: generatePublicId(),
+        title: 'Worker video',
+        original_file_name: 'clip.mp4',
+        mime_type: 'video/mp4',
+        file_size: MIB,
+        status,
+      });
+    }
+
+    it('should load only a video in processing', async () => {
+      const processing = await insertVideo(VideoStatus.PROCESSING);
+      const draft = await insertVideo(VideoStatus.DRAFT);
+
+      await expect(
+        videosService.findForProcessing(processing.id),
+      ).resolves.toMatchObject({ id: processing.id });
+      await expect(
+        videosService.findForProcessing(draft.id),
+      ).resolves.toBeNull();
+    });
+
+    it('should move a processing video to ready with every metadata column', async () => {
+      const video = await insertVideo(VideoStatus.PROCESSING);
+
+      await expect(videosService.markReady(video.id, metadata)).resolves.toBe(
+        true,
+      );
+
+      const stored = await videoRepository.findOneByOrFail({ id: video.id });
+      expect(stored).toMatchObject({
+        status: VideoStatus.READY,
+        duration_seconds: 12.5,
+        width: 1920,
+        height: 1080,
+        video_codec: 'h264',
+        audio_codec: 'aac',
+        container_format: 'mov,mp4,m4a,3gp,3g2,mj2',
+        bitrate: 5_000_000,
+      });
+    });
+
+    it('should move a processing video to failed with the reason', async () => {
+      const video = await insertVideo(VideoStatus.PROCESSING);
+
+      await expect(
+        videosService.markFailed(video.id, 'No video stream found'),
+      ).resolves.toBe(true);
+
+      const stored = await videoRepository.findOneByOrFail({ id: video.id });
+      expect(stored.status).toBe(VideoStatus.FAILED);
+      expect(stored.failure_reason).toBe('No video stream found');
+    });
+
+    it.each([VideoStatus.DRAFT, VideoStatus.READY])(
+      'should leave a %s video untouched',
+      async (status) => {
+        const video = await insertVideo(status);
+
+        await expect(videosService.markReady(video.id, metadata)).resolves.toBe(
+          false,
+        );
+        await expect(videosService.markFailed(video.id, 'boom')).resolves.toBe(
+          false,
+        );
+
+        const stored = await videoRepository.findOneByOrFail({ id: video.id });
+        expect(stored.status).toBe(status);
+        expect(stored.width).toBeNull();
+        expect(stored.failure_reason).toBeNull();
+        expect(stored.updated_at).toEqual(video.updated_at);
+      },
+    );
   });
 });

@@ -17,6 +17,21 @@ services:
       queue:
         condition: service_healthy
 
+  worker:
+    build:
+      context: .
+      dockerfile: Dockerfile.dev
+    command: npm run start:worker:dev
+    volumes:
+      - .:/home/node/app
+    depends_on:
+      db:
+        condition: service_healthy
+      storage:
+        condition: service_started
+      queue:
+        condition: service_healthy
+
   db:
     image: postgres:17
     ports:

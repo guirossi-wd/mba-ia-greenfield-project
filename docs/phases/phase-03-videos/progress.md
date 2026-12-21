@@ -1,7 +1,7 @@
 # phase-03-videos — Progress
 
 **Status:** in_progress
-**SIs:** 8/12 completed
+**SIs:** 9/12 completed
 
 ### SI-03.1 — Infra: dependências, serviços de storage e fila no Compose e FFmpeg na imagem
 - **Status:** completed
@@ -86,9 +86,16 @@
   - **Mensagens dos erros:** `NoVideoStreamError` e `MediaUnreadableError` já trazem o texto do `failure_reason` do Error Catalog; todas as mensagens geradas a partir do stderr passam pelo `sanitizeMediaError`.
 
 ### SI-03.9 — Criar o worker: processamento do vídeo, thumbnail e transições de status
-- **Status:** pending
-- **Tests:** pending
-- **Observations:** none
+- **Status:** completed
+- **Tests:** 32 passing (videos.service.integration-spec 12 com os 7 já existentes, video-processing.service.spec 6, video-processing.service.integration-spec 4, video.processor.spec 9, worker.module.spec 1); suíte completa 272/272, e2e 71/71, tsc 0, eslint 0
+- **Observations:**
+  - **`UsersModule` no `WorkerModule`:** com `autoLoadEntities`, o TypeORM só registra as entidades de `forFeature`; `Channel` tem relação com `User`, e sem o `UsersModule` o worker não sobe (`Entity metadata for Channel#user was not found`). O teste de compilação do módulo pegou o defeito.
+  - **Configuração raiz compartilhada:** `configModuleOptions()` e `typeOrmModuleOptions()` em `src/config/root-module-options.ts`, usadas pelo `AppModule` e pelo `WorkerModule`.
+  - **Falha final no evento `failed`:** o BullMQ incrementa `attemptsMade` antes de emitir o evento, então `attemptsMade >= attempts` marca a última tentativa; o listener trata o próprio erro, porque o worker não aguarda a promise dele. Motivo vazio vira `Video processing failed`.
+  - **Validade da URL de entrada:** 15 min (`INPUT_URL_EXPIRY_SECONDS`), para cobrir o `ffprobe` (60 s) e o `ffmpeg` da thumbnail (120 s) sobre a mesma URL.
+  - **Critérios de aceite conferidos ao vivo:** só o primeiro (`docker compose up -d worker` sobe o consumidor e o log mostra `Consuming queue "video-processing" without an HTTP server`). O fluxo pelo endpoint de conclusão, as 3 tentativas com o storage parado e a reentrega ficam provados nos testes de integração e unitários deste SI e no e2e do SI-03.11.
+  - **Primeira compilação lenta:** o `nest start --watch` do worker levou cerca de 6 min no volume do Windows (concorrendo com a suíte); depois o worker sobe em segundos. `nestjs-api` e `worker` dividem o `dist/` pelo volume; não é problema hoje porque o `nestjs-api` não roda o `start:dev` por padrão.
+  - **Objetos deixados no bucket:** o teste de integração do worker grava original e thumbnail por execução e não os remove (o `StorageService` não tem remoção de objeto), como nos SIs 03.6 e 03.7.
 
 ### SI-03.10 — Endpoints de streaming e download
 - **Status:** pending
