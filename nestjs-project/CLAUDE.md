@@ -33,7 +33,7 @@ docker compose exec nestjs-api npm run start:dev
 
 Services:
 - `nestjs-api` — NestJS API, port `3000`
-- `db` — PostgreSQL 17, port `5432`, database `streamtube`, user/password `streamtube`
+- `db` — PostgreSQL 17, host port `5433` (container port `5432`, used by other services as `db:5432`), database `streamtube`, user/password `streamtube`
 
 All verification and teardown commands run on the **host machine**:
 
