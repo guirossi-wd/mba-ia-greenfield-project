@@ -1,7 +1,7 @@
 # phase-03-videos — Progress
 
-**Status:** in_progress
-**SIs:** 11/12 completed
+**Status:** completed
+**SIs:** 12/12 completed
 
 ### SI-03.1 — Infra: dependências, serviços de storage e fila no Compose e FFmpeg na imagem
 - **Status:** completed
@@ -114,6 +114,11 @@
   - **Objetos deixados no bucket:** cada execução grava o original e a thumbnail e não os remove, como nos SIs anteriores.
 
 ### SI-03.12 — Documentar a infraestrutura, o worker e o contrato OpenAPI da fase
-- **Status:** pending
-- **Tests:** pending
-- **Observations:** none
+- **Status:** completed
+- **Tests:** no tests (documentação); verificação final da fase: build, tsc e lint com código 0, suíte 286/286, e2e 77/77
+- **Observations:**
+  - **Corpos de requisição no contrato:** `npm run openapi:export` roda por `ts-node`, sem o plugin do Swagger, e `CreateVideoDto` e `CompleteUploadDto` saíam vazios; os dois ganharam `@ApiProperty`. Os DTOs de requisição de `auth` (Fase 02) continuam vazios no `openapi.json`: tarefa à parte.
+  - **Correção fora do SI, commit próprio:** `nestjs-api` e `worker` compartilhavam o `dist/`; subir a API com o worker no ar quebrava os dois com `Cannot find module`. O worker em modo watch passou a compilar em `dist-worker/` (`tsconfig.worker.json`).
+  - **Teste manual executado:** os comandos do runbook rodaram com um Matroska de 1,2 GB em 12 partes (`ready`, stream 206, download idêntico, API respondendo em menos de 2 ms entre as partes); o arquivo de 10 GiB não foi executado.
+  - **Arquivo ilegível fora dos dois padrões:** um `rawvideo` gravado em MOV (`Invalid pixel format`) foi tratado como erro recuperável, com 3 tentativas, e o `failureReason` traz a saída do `ffprobe`; comportamento previsto para erro não reconhecido.
+  - **CLAUDE.md da raiz:** também foram corrigidas a linha que dava o `next-frontend/` como não inicializado e a que listava o módulo de comentários como existente.

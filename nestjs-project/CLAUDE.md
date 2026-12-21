@@ -2,7 +2,7 @@
 
 ## Environment Startup Verification
 
-**Default behavior:** starting the environment means starting **only infrastructure services** (database, mail, etc.) — **never** start the NestJS application server unless the user explicitly asks to run/serve the project (e.g., "rode o projeto", "suba o servidor", "run the app").
+**Default behavior:** starting the environment means starting **only infrastructure services** (database, mail, storage, queue, worker) — **never** start the NestJS application server unless the user explicitly asks to run/serve the project (e.g., "rode o projeto", "suba o servidor", "run the app"). `docker compose up -d` does that: `nestjs-api` stays idle and `worker` consumes the queue on its own, without an HTTP server.
 
 After starting infrastructure, always confirm the containers are up before proceeding:
 
@@ -13,6 +13,9 @@ docker compose ps   # all services must show status "running"
 Then verify each infrastructure service is actually ready to accept connections — not just running:
 
 - **PostgreSQL:** `docker compose exec db pg_isready -U streamtube` — expect `accepting connections`
+- **Storage (MinIO):** `curl -i http://localhost:9000/minio/health/live` — expect `200 OK`
+- **Queue (Valkey):** `docker compose exec queue valkey-cli ping` — expect `PONG`
+- **Worker:** `docker compose logs worker` — expect `Consuming queue "video-processing" without an HTTP server` (the first compilation can take a few minutes)
 
 Only start the NestJS dev server (`npm run start:dev`) when the user **explicitly** asks to run the application — never as part of "start the environment".
 
@@ -24,8 +27,10 @@ This project runs inside Docker. Always use the container for development:
 # Start containers
 docker compose up -d
 
-# Install dependencies (first time only)
+# First time only: create .env before "up" (cp .env.example .env), then
 docker compose exec nestjs-api npm install
+docker compose exec nestjs-api npm run migration:run
+docker compose up -d worker    # the worker exits if it starts before npm install
 
 # Run the dev server (watch mode)
 docker compose exec nestjs-api npm run start:dev
@@ -34,6 +39,10 @@ docker compose exec nestjs-api npm run start:dev
 Services:
 - `nestjs-api` — NestJS API, port `3000`
 - `db` — PostgreSQL 17, host port `5433` (container port `5432`, used by other services as `db:5432`), database `streamtube`, user/password `streamtube`
+- `mailpit` — SMTP on `1025`, web UI on `8025`
+- `storage` — MinIO (S3 API), port `9000`, credentials from `STORAGE_ACCESS_KEY` and `STORAGE_SECRET_KEY`; the application creates the bucket on startup
+- `queue` — Valkey used by BullMQ, reachable only inside the Compose network (`queue:6379`)
+- `worker` — video worker (`npm run start:worker:dev`), same image and code as the API, with `ffmpeg`. In watch mode it compiles into `dist-worker/` (`tsconfig.worker.json`), so it does not collide with the API's `dist/`
 
 All verification and teardown commands run on the **host machine**:
 
@@ -62,6 +71,9 @@ docker compose down
 npm run start:dev                        # Dev server with hot-reload
 npm run build                            # Compile to dist/
 npm run start:prod                       # Run compiled build
+npm run start:worker                     # Run the compiled worker
+npm run start:worker:dev                 # Worker with hot-reload (what the "worker" service runs)
+npm run openapi:export                   # Regenerate openapi.json
 
 npm test                                 # Unit tests
 npm run test:watch                       # Unit tests in watch mode
@@ -92,6 +104,8 @@ docker compose exec nestjs-api npm run test:e2e   # already configured
 ```
 
 Parallel execution causes FK violations, deadlocks, and cross-suite contamination because suites truncate or seed shared tables concurrently.
+
+Integration and e2e tests use the real `storage` and `queue` services. `npm run test:e2e` also needs the `worker` service running: `test/videos-pipeline.e2e-spec.ts` waits for it to process a real video. The other suites override `QUEUE_PREFIX`, so the worker ignores their jobs.
 
 During active development, run only the tests related to the file being changed (`npm test -- path/to/file.spec.ts`). Before declaring a task done, run the full suite — see the global `CLAUDE.md` → "Definition of Done (Technical)".
 
@@ -159,3 +173,5 @@ NestJS with standard module structure. Source lives in `src/`, compiled output i
 ## REST Conventions
 
 This is a RESTful API. All endpoints must follow standard REST conventions — correct HTTP methods, proper status codes, plural resource nouns, and consistent URL structure. Details are enforced via rules on controller files.
+
+`npm run openapi:export` runs through `ts-node`, without the Swagger CLI plugin: a DTO property appears in `openapi.json` only when it has an explicit `@ApiProperty`.
