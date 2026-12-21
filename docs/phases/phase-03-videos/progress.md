@@ -1,7 +1,7 @@
 # phase-03-videos — Progress
 
 **Status:** in_progress
-**SIs:** 10/12 completed
+**SIs:** 11/12 completed
 
 ### SI-03.1 — Infra: dependências, serviços de storage e fila no Compose e FFmpeg na imagem
 - **Status:** completed
@@ -106,9 +106,12 @@
   - **Originais deixados no bucket:** o e2e e a integração gravam 4 KiB em `videos/<id>/original` por execução e não removem, pela mesma razão dos SIs 03.6, 03.7 e 03.9.
 
 ### SI-03.11 — Teste e2e do fluxo completo: upload, processamento, streaming e download
-- **Status:** pending
-- **Tests:** pending
-- **Observations:** none
+- **Status:** completed
+- **Tests:** 2 passing (videos-pipeline.e2e-spec); suíte completa 286/286, e2e 77/77, tsc 0, eslint 0
+- **Observations:**
+  - **Fila com o prefixo real:** ao contrário dos outros e2e, este não sobrescreve o `queueConfig`, para o serviço `worker` do Compose consumir o job; sem o worker no ar, o teste falha com uma mensagem que aponta para o serviço.
+  - **Leitura do JPEG pelo `ffprobe`:** `test/helpers/video-fixture.ts` gera o MP4 (testsrc e sine) e confere a largura da thumbnail num diretório temporário, apagado ao fim.
+  - **Objetos deixados no bucket:** cada execução grava o original e a thumbnail e não os remove, como nos SIs anteriores.
 
 ### SI-03.12 — Documentar a infraestrutura, o worker e o contrato OpenAPI da fase
 - **Status:** pending
