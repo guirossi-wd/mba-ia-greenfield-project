@@ -52,6 +52,10 @@ Inherited constraints (not reopened): `phase-01-configuracao-base/TD-01..TD-04` 
 **Decision:** A (BullMQ on Redis/Valkey)
 **Libraries:** @nestjs/bullmq, bullmq, ioredis
 
+**Revisions:**
+
+- 2026-12-19 — Queue server pinned to `valkey/valkey:9.2.2-alpine` (`sha256:ae04a5023e8dcdcf6aee74542ca38e1e55769bad888e7b2fb99c232b6a63b21a`, Valkey 9.2.2), started with `--maxmemory-policy noeviction`. Rationale: OQ-4 resolved by the user (Valkey over Redis); BullMQ documents Valkey as a supported Redis-compatible server and requires `noeviction`.
+
 ---
 
 ## TD-02: Local S3-Compatible Storage Image
@@ -88,6 +92,11 @@ Inherited constraints (not reopened): `phase-01-configuracao-base/TD-01..TD-04` 
 
 **Decision:** A (MinIO via Chainguard image, pinned by digest)
 **Libraries:** @aws-sdk/client-s3
+
+**Revisions:**
+
+- 2026-12-19 — Spike confirmed `cgr.dev/chainguard/minio@sha256:e4d7e793dd1057d6b5c1157100022f00b3f78ca562aded06e88a6c32f75cb9a6` (MinIO `RELEASE.2026-12-14T00-10-59Z`): image pulls, starts with `server /data` on a named volume (process runs as uid 65532), and serves presigned multipart (create, presigned `UploadPart`, complete) and `Range` reads with `206`. Rationale: OQ-1, the confirmation this TD required before pinning the image.
+- 2026-12-19 — Bucket provisioning: the storage module creates the bucket idempotently on startup (`HeadBucket`, then `CreateBucket` on 404) in both the API and the worker; no init container. No CORS configuration is applied locally: MinIO answers `PutBucketCors` with `NotImplemented`, accepts any origin by default and already exposes `ETag` (verified in the spike). A bucket CORS rule exposing `ETag` is a production (AWS S3) deployment requirement, outside this phase. No lifecycle rule is applied (see TD-07). Rationale: MD-1, recorded through /decide; this TD had left bucket creation to plan level.
 
 ---
 
@@ -153,6 +162,11 @@ Inherited constraints (not reopened): `phase-01-configuracao-base/TD-01..TD-04` 
 **Decision:** A (internal client + signing-only public client)
 **Libraries:** @aws-sdk/client-s3, @aws-sdk/s3-request-presigner
 
+**Revisions:**
+
+- 2026-12-19 — The worker presigns its FFmpeg input (TD-10) with the internal client (`STORAGE_ENDPOINT`); the public client signs only URLs returned to API callers (TD-05 part URLs, TD-12 stream, download and thumbnail URLs). Verified: an internally signed GET from inside the Docker network answers `206`. Rationale: AMB-1, the worker cannot reach the public endpoint from its container.
+- 2026-12-19 — E2E client step: rewrite the URL origin to the internal endpoint and send the original public `Host` header (`node:http`; `fetch` does not allow setting `Host`). Spike: origin rewrite alone returns `403 SignatureDoesNotMatch`; rewrite plus the original `Host` returns `200` with `ETag`. The `extra_hosts` fallback is not needed. Rationale: OQ-2, verification required by this TD.
+
 ---
 
 ## TD-05: Upload Protocol for Files up to 10GB
@@ -189,6 +203,10 @@ Inherited constraints (not reopened): `phase-01-configuracao-base/TD-01..TD-04` 
 
 **Decision:** A (presigned S3 multipart, 100MiB parts, resumable)
 **Libraries:** @aws-sdk/client-s3, @aws-sdk/s3-request-presigner
+
+**Revisions:**
+
+- 2026-12-19 — `POST /videos` body: `title` (required, trimmed, 1-100 chars), `fileName` (required, 1-255 chars, stored as the original filename and never used in the object key), `fileSize` (required integer bytes, 1 to `10 * 1024^3`), `mimeType` (required, `video/*`). `description` is not accepted in this phase (nullable column, edited in Phase 04). Response: `publicId`, `status: draft`, `partSize`, `partCount`, `parts[{ partNumber, url }]`, `expiresAt`; the `uploadId` stays server-side because every route addresses the video by `publicId`. Rationale: AMB-3, fields defined by the agent at the user's request.
 
 ---
 
@@ -251,8 +269,13 @@ Inherited constraints (not reopened): `phase-01-configuracao-base/TD-01..TD-04` 
 
 **Recommendation:** **Option C** — plus the lifecycle rule of Option A when the local server supports it; automatic database cleanup of drafts belongs naturally with Phase 04's video management (deleting videos), while the lifecycle rule closes the cost leak with one line of bucket configuration. If the lifecycle rule is not supported by the TD-02 image, keep C and register the scheduled cleanup as a follow-up task.
 
-**Decision:** C + lifecycle rule (abort endpoint; DB cleanup deferred)
+**Decision:** C (abort endpoint; DB cleanup deferred; lifecycle rule dropped, see Revisions)
 **Libraries:** @aws-sdk/client-s3
+
+**Revisions:**
+
+- 2026-12-19 — `DELETE /videos/:publicId/upload` aborts the multipart upload, clears the stored upload session and keeps the video in `draft` (no TD-13 transition); the row stays until Phase 04's deletion. Restarting an upload on the same draft is out of scope. Rationale: IC-1, decided by the user.
+- 2026-12-19 — Lifecycle rule dropped: MinIO rejects `AbortIncompleteMultipartUpload` alone (`InvalidArgument`) and silently discards it when combined with `Expiration`; MinIO's own stale-upload cleanup (`MINIO_API_STALE_UPLOADS_EXPIRY=1m`, interval 30s) did not remove an open upload within 210s, so it is not relied on. The decision stays C; a scheduled cleanup of abandoned uploads (Option B) is a follow-up task, and AWS S3 deployments should apply the lifecycle rule. Rationale: OQ-3, the fallback this TD already prescribed.
 
 ---
 
@@ -424,6 +447,10 @@ Inherited constraints (not reopened): `phase-01-configuracao-base/TD-01..TD-04` 
 **Decision:** A (presigned GET URL in JSON, `Range`/206 from storage)
 **Libraries:** @aws-sdk/s3-request-presigner
 
+**Revisions:**
+
+- 2026-12-19 — The owner's video read endpoint (`GET /videos/:publicId`) returns `thumbnailUrl`: a presigned GET signed with the public endpoint, 1h expiry, present when the thumbnail exists (`ready`) and `null` otherwise. No dedicated thumbnail endpoint. Rationale: AMB-2, the user decided Phase 03 delivers the thumbnail.
+
 ---
 
 ## TD-13: Video Status Lifecycle and Failure Handling
@@ -488,6 +515,10 @@ Inherited constraints (not reopened): `phase-01-configuracao-base/TD-01..TD-04` 
 **Decision:** A (owner only)
 **Libraries:** —
 
+**Revisions:**
+
+- 2026-12-19 — A non-owner and an unknown `publicId` get the same `404` with the same domain code (`VIDEO_NOT_FOUND`, envelope of `phase-02-auth/TD-07`) on every videos endpoint, including upload, stream and download. Rationale: AMB-4; aligns the recommendation with the text of Option A.
+
 ---
 
 ## TD-15: Test Infrastructure for Storage, Queue and FFmpeg
@@ -532,7 +563,7 @@ Inherited constraints (not reopened): `phase-01-configuracao-base/TD-01..TD-04` 
 | TD-04 | Backend | Internal and public storage endpoints | A (internal client + signing-only public client) | A |
 | TD-05 | Cross-layer | Upload protocol for up to 10GB | A (presigned S3 multipart, 100MiB parts, resumable) | A |
 | TD-06 | Backend | Completion and enqueue consistency | A (idempotent completion, `jobId = videoId`) | A |
-| TD-07 | Backend | Abandoned uploads | C + lifecycle rule (abort endpoint; DB cleanup deferred) | C + lifecycle rule |
+| TD-07 | Backend | Abandoned uploads | C + lifecycle rule (abort endpoint; DB cleanup deferred) | C |
 | TD-08 | Repo-wide | Worker runtime | A (separate Compose service, same codebase, application context) | A |
 | TD-09 | Backend | FFmpeg invocation and metadata | A (`spawn` adapter over system binaries) | A |
 | TD-10 | Backend | Worker access to the source file | A (presigned GET URL as FFmpeg input) | A |
