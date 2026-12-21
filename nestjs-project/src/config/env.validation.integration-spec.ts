@@ -1,12 +1,22 @@
 import type { ValidationError } from 'joi';
 import { envValidationSchema } from './env.validation';
 
+const storageEnv = {
+  STORAGE_ENDPOINT: 'http://storage:9000',
+  STORAGE_PUBLIC_ENDPOINT: 'http://localhost:9000',
+  STORAGE_REGION: 'us-east-1',
+  STORAGE_ACCESS_KEY: 'access',
+  STORAGE_SECRET_KEY: 'secret-key',
+  STORAGE_BUCKET: 'bucket',
+};
+
 const requiredEnv = {
   DB_USERNAME: 'user',
   DB_PASSWORD: 'pass',
   DB_NAME: 'db',
   JWT_SECRET: 'secret',
   JWT_REFRESH_SECRET: 'refresh-secret',
+  ...storageEnv,
 };
 
 const validate = (
@@ -38,5 +48,35 @@ describe('envValidationSchema — SWAGGER_ENABLED', () => {
     const { value, error } = validate({});
     expect(error).toBeUndefined();
     expect(value.SWAGGER_ENABLED).toBe('false');
+  });
+});
+
+describe('envValidationSchema — STORAGE_*', () => {
+  it.each(Object.keys(storageEnv))(
+    'should reject the environment when %s is missing',
+    (key) => {
+      const env: Record<string, string> = { ...requiredEnv };
+      delete env[key];
+      const { error } = envValidationSchema.validate(env, {
+        allowUnknown: true,
+        abortEarly: false,
+      });
+      expect(error).toBeDefined();
+      expect(error!.message).toContain(key);
+    },
+  );
+
+  it.each(['STORAGE_ENDPOINT', 'STORAGE_PUBLIC_ENDPOINT'])(
+    'should reject %s when it is not an http(s) URL',
+    (key) => {
+      const { error } = validate({ [key]: 'storage:9000' });
+      expect(error).toBeDefined();
+      expect(error!.message).toContain(key);
+    },
+  );
+
+  it('should accept a complete storage configuration', () => {
+    const { error } = validate({});
+    expect(error).toBeUndefined();
   });
 });

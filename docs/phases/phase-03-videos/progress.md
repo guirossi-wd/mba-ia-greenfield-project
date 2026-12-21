@@ -1,7 +1,7 @@
 # phase-03-videos — Progress
 
 **Status:** in_progress
-**SIs:** 1/12 completed
+**SIs:** 2/12 completed
 
 ### SI-03.1 — Infra: dependências, serviços de storage e fila no Compose e FFmpeg na imagem
 - **Status:** completed
@@ -15,9 +15,15 @@
   - **npm audit:** o install reportou vulnerabilidades na árvore; não tratadas aqui (fora do escopo do SI).
 
 ### SI-03.2 — Criar o StorageModule com cliente interno, cliente público de assinatura e bucket na subida
-- **Status:** pending
-- **Tests:** pending
-- **Observations:** none
+- **Status:** completed
+- **Tests:** 23 passing (storage.service.integration-spec 10, env.validation.integration-spec 12 com os 4 já existentes, storage.module.spec 1); tsc 0; eslint 0 nos arquivos tocados
+- **Observations:**
+  - **Bucket próprio no teste de integração:** o spec sobrescreve o storageConfig com um bucket test-storage-<uuid>, criado pelo onModuleInit e apagado no afterAll, para provar a criação e a idempotência sem tocar no bucket da aplicação.
+  - **StorageModule não está registrado no AppModule:** só o storageConfig entrou no load do ConfigModule; o módulo será importado pelo VideosModule (SI-03.4) e pelo WorkerModule (SI-03.9), seguindo a regra de que o AppModule só tem infraestrutura global e módulos de domínio. A criação do bucket na subida da API passa a valer quando o VideosModule for registrado.
+  - **Retentativa da criação do bucket:** 5 tentativas com 2 s de intervalo (constantes em storage.constants.ts); erro com $metadata.httpStatusCode 404 cria o bucket, qualquer outro erro conta como storage indisponível. A retentativa não tem teste automatizado (exigiria parar o storage); verificada por leitura.
+  - **Checksum do SDK:** o @aws-sdk 3.1194 não quebrou a URL pré-assinada de UploadPart (o PUT com corpo arbitrário respondeu 200 com ETag), então não foi preciso mexer em requestChecksumCalculation.
+  - **Fim de linha:** env.validation.integration-spec.ts está em CRLF na cópia de trabalho e o trecho novo entrou em LF, o que o prettier acusou; normalizado para CRLF. O prettier --check acusa CRLF nos outros arquivos de src/config, situação anterior e fora do escopo (o lint do projeto passa).
+  - **Testes rodados direto no container,** sem subagente, porque a saída era curta.
 
 ### SI-03.3 — Criar a entidade Video e a migration
 - **Status:** pending
