@@ -1,12 +1,15 @@
-import { randomBytes } from 'node:crypto';
+import { randomBytes, randomUUID } from 'node:crypto';
+import { getQueueToken } from '@nestjs/bullmq';
 import { ConfigModule } from '@nestjs/config';
 import { Test, type TestingModule } from '@nestjs/testing';
 import { TypeOrmModule, getRepositoryToken } from '@nestjs/typeorm';
+import type { Queue } from 'bullmq';
 import { DataSource, Repository } from 'typeorm';
 import { RefreshToken } from '../auth/entities/refresh-token.entity';
 import { VerificationToken } from '../auth/entities/verification-token.entity';
 import { Channel } from '../channels/entities/channel.entity';
 import { VideoNotFoundException } from '../common/exceptions/domain.exception';
+import queueConfig from '../config/queue.config';
 import storageConfig from '../config/storage.config';
 import videoConfig from '../config/video.config';
 import { originalKey } from '../storage/object-keys';
@@ -17,6 +20,7 @@ import {
 } from '../test/create-test-data-source';
 import { sendPresignedRequest } from '../test/presigned-request';
 import { User } from '../users/entities/user.entity';
+import { VIDEO_PROCESSING_QUEUE } from '../video-processing/video-processing.constants';
 import type { CreateVideoDto } from './dto/create-video.dto';
 import { Video, VideoStatus } from './entities/video.entity';
 import { VideosModule } from './videos.module';
@@ -42,6 +46,7 @@ describe('VideosService (integration)', () => {
   let storageService: StorageService;
   let dataSource: DataSource;
   let videoRepository: Repository<Video>;
+  let queue: Queue;
   let user: User;
   let channel: Channel;
   const openUploads: { key: string; uploadId: string }[] = [];
@@ -51,26 +56,33 @@ describe('VideosService (integration)', () => {
       imports: [
         ConfigModule.forRoot({
           isGlobal: true,
-          load: [storageConfig, videoConfig],
+          load: [queueConfig, storageConfig, videoConfig],
         }),
         TypeOrmModule.forRoot(createTestDataSource(ALL_ENTITIES).options),
         VideosModule,
       ],
-    }).compile();
+    })
+      // Own key prefix so the running worker never consumes these jobs.
+      .overrideProvider(queueConfig.KEY)
+      .useValue({ ...queueConfig(), prefix: `test-${randomUUID()}` })
+      .compile();
     await module.init();
 
     videosService = module.get(VideosService);
     storageService = module.get(StorageService);
     dataSource = module.get(DataSource);
     videoRepository = module.get(getRepositoryToken(Video));
+    queue = module.get<Queue>(getQueueToken(VIDEO_PROCESSING_QUEUE));
   }, 30_000);
 
   afterAll(async () => {
+    await queue.obliterate({ force: true });
     await module.close();
   });
 
   beforeEach(async () => {
     await cleanAllTables(dataSource);
+    await queue.obliterate({ force: true });
     user = await dataSource.getRepository(User).save({
       email: 'videos_svc@example.com',
       password: 'hashed',
@@ -217,6 +229,37 @@ describe('VideosService (integration)', () => {
         body: randomBytes(MIB),
       });
       expect(put.status).toBe(404);
+    });
+  });
+
+  describe('completeUpload', () => {
+    it('should complete the object in the storage, move the video to processing with the real size and enqueue it', async () => {
+      const result = await videosService.createDraft(user.id, buildDto());
+      const video = await videoRepository.findOneByOrFail({
+        public_id: result.publicId,
+      });
+      const put = await sendPresignedRequest(result.parts[0].url, {
+        method: 'PUT',
+        body: randomBytes(MIB),
+      });
+
+      await expect(
+        videosService.completeUpload(user.id, video.public_id, {
+          parts: [{ partNumber: 1, etag: put.headers.etag as string }],
+        }),
+      ).resolves.toEqual({
+        publicId: video.public_id,
+        status: VideoStatus.PROCESSING,
+      });
+
+      const object = await storageService.headObject(originalKey(video.id));
+      expect(object.size).toBe(MIB);
+      const stored = await videoRepository.findOneByOrFail({ id: video.id });
+      expect(stored.status).toBe(VideoStatus.PROCESSING);
+      expect(stored.file_size).toBe(object.size);
+      expect(stored.upload_id).toBeNull();
+      const job = await queue.getJob(video.id);
+      expect(job?.data).toEqual({ videoId: video.id });
     });
   });
 });

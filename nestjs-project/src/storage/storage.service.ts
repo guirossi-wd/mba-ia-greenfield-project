@@ -48,6 +48,14 @@ export function isNoSuchUploadError(error: unknown): boolean {
   return error instanceof S3ServiceException && error.name === 'NoSuchUpload';
 }
 
+// The storage rejected the part list sent to CompleteMultipartUpload.
+export function isInvalidPartListError(error: unknown): boolean {
+  return (
+    error instanceof S3ServiceException &&
+    (error.name === 'InvalidPart' || error.name === 'InvalidPartOrder')
+  );
+}
+
 @Injectable()
 export class StorageService implements OnModuleInit {
   private readonly logger = new Logger(StorageService.name);

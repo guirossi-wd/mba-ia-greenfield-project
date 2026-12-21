@@ -6,6 +6,7 @@ import { Repository, type DeepPartial } from 'typeorm';
 import { ChannelsService } from '../channels/channels.service';
 import {
   FileTooLargeException,
+  UploadIncompleteException,
   UploadNotInProgressException,
   VideoNotFoundException,
 } from '../common/exceptions/domain.exception';
@@ -14,8 +15,16 @@ import { isPgUniqueViolationOnColumn } from '../database/postgres-errors';
 import { originalKey } from '../storage/object-keys';
 import {
   StorageService,
+  isInvalidPartListError,
   isNoSuchUploadError,
+  type UploadedPart,
 } from '../storage/storage.service';
+import { VideoProcessingProducer } from '../video-processing/video-processing.producer';
+import type { CompleteUploadResponseDto } from './dto/complete-upload-response.dto';
+import type {
+  CompleteUploadDto,
+  CompletedPartDto,
+} from './dto/complete-upload.dto';
 import { CreateVideoDto } from './dto/create-video.dto';
 import type { UploadPartsResponseDto } from './dto/upload-parts-response.dto';
 import type { VideoUploadResponseDto } from './dto/video-upload-response.dto';
@@ -32,6 +41,7 @@ export class VideosService {
     private readonly videoRepository: Repository<Video>,
     private readonly channelsService: ChannelsService,
     private readonly storageService: StorageService,
+    private readonly videoProcessingProducer: VideoProcessingProducer,
     @Inject(videoConfig.KEY)
     private readonly config: ConfigType<typeof videoConfig>,
   ) {}
@@ -120,6 +130,105 @@ export class VideosService {
     await this.videoRepository.update(
       { id: video.id, status: VideoStatus.DRAFT },
       { upload_id: null },
+    );
+  }
+
+  async completeUpload(
+    userId: string,
+    publicId: string,
+    dto: CompleteUploadDto,
+  ): Promise<CompleteUploadResponseDto> {
+    const video = await this.findOwned(userId, publicId);
+
+    if (video.status === VideoStatus.PROCESSING) {
+      // Replay: repairs an enqueue lost after the status update; a no-op when the job exists.
+      await this.videoProcessingProducer.enqueue(video.id);
+      return { publicId, status: video.status };
+    }
+    if (video.status !== VideoStatus.DRAFT) {
+      return { publicId, status: video.status };
+    }
+
+    const uploadId = this.activeUploadId(video);
+    const key = originalKey(video.id);
+    const expectedParts = Math.ceil(
+      video.file_size / this.config.uploadPartSize,
+    );
+    const uploaded = await this.storageService.listParts(key, uploadId);
+    if (
+      !this.coversAllParts(uploaded, expectedParts, video.file_size) ||
+      !this.listsAllParts(dto.parts, expectedParts)
+    ) {
+      throw new UploadIncompleteException();
+    }
+
+    try {
+      await this.storageService.completeMultipartUpload(
+        key,
+        uploadId,
+        dto.parts,
+      );
+    } catch (error) {
+      if (isInvalidPartListError(error)) {
+        throw new UploadIncompleteException();
+      }
+      throw error;
+    }
+
+    const stored = await this.storageService.headObject(key);
+    if (stored.size !== video.file_size) {
+      throw new UploadIncompleteException();
+    }
+
+    const result = await this.videoRepository.update(
+      { id: video.id, status: VideoStatus.DRAFT },
+      {
+        status: VideoStatus.PROCESSING,
+        file_size: stored.size,
+        upload_id: null,
+      },
+    );
+    if (!result.affected) {
+      // A concurrent call moved the video out of draft first; answer as a replay.
+      return this.completeUpload(userId, publicId, dto);
+    }
+
+    await this.videoProcessingProducer.enqueue(video.id);
+    return { publicId, status: VideoStatus.PROCESSING };
+  }
+
+  private coversAllParts(
+    uploaded: UploadedPart[],
+    expectedParts: number,
+    fileSize: number,
+  ): boolean {
+    const totalSize = uploaded.reduce((sum, part) => sum + part.size, 0);
+    return (
+      totalSize === fileSize &&
+      this.isPartSequence(
+        uploaded.map((part) => part.partNumber),
+        expectedParts,
+      )
+    );
+  }
+
+  private listsAllParts(
+    parts: CompletedPartDto[],
+    expectedParts: number,
+  ): boolean {
+    return this.isPartSequence(
+      parts.map((part) => part.partNumber),
+      expectedParts,
+    );
+  }
+
+  // True when the numbers are exactly 1..expectedParts, in any order.
+  private isPartSequence(numbers: number[], expectedParts: number): boolean {
+    const distinct = new Set(numbers);
+    return (
+      numbers.length === expectedParts &&
+      distinct.size === expectedParts &&
+      numbers.every((n) => n >= 1 && n <= expectedParts)
     );
   }
 

@@ -21,6 +21,8 @@ import { SkipThrottle } from '@nestjs/throttler';
 import type { JwtPayload } from '../auth/auth.types';
 import { CurrentUser } from '../auth/decorators/current-user.decorator';
 import { ApiErrorEnvelope } from '../common/openapi/api-error-envelope.dto';
+import { CompleteUploadResponseDto } from './dto/complete-upload-response.dto';
+import { CompleteUploadDto } from './dto/complete-upload.dto';
 import { CreateVideoDto } from './dto/create-video.dto';
 import { UploadPartsResponseDto } from './dto/upload-parts-response.dto';
 import { VideoUploadResponseDto } from './dto/video-upload-response.dto';
@@ -104,6 +106,50 @@ export class VideosController {
     @Param('publicId', PublicIdPipe) publicId: string,
   ): Promise<UploadPartsResponseDto> {
     return this.videosService.renewUploadParts(user.sub, publicId);
+  }
+
+  @Post(':publicId/upload/complete')
+  @HttpCode(HttpStatus.OK)
+  @ApiBearerAuth('access-token')
+  @ApiOperation({
+    summary: 'Complete the upload and start processing',
+    description:
+      'Completes the multipart upload, checks the stored size, moves the video to processing and enqueues its processing job. Idempotent: while processing it only enqueues again (no duplicate job); when ready or failed it has no effect and returns the current status.',
+  })
+  @ApiParam(PUBLIC_ID_PARAM)
+  @ApiBody({ type: CompleteUploadDto })
+  @ApiResponse({
+    status: 200,
+    description: 'Upload completed, or current status on a repeated call',
+    type: CompleteUploadResponseDto,
+  })
+  @ApiResponse({
+    status: 400,
+    description: 'parts missing, empty or malformed (VALIDATION_ERROR)',
+    schema: { $ref: getSchemaPath(ApiErrorEnvelope) },
+  })
+  @ApiResponse({
+    status: 401,
+    description: 'Missing or invalid access token',
+    schema: { $ref: getSchemaPath(ApiErrorEnvelope) },
+  })
+  @ApiResponse({
+    status: 404,
+    description: 'Unknown, malformed or not owned publicId (VIDEO_NOT_FOUND)',
+    schema: { $ref: getSchemaPath(ApiErrorEnvelope) },
+  })
+  @ApiResponse({
+    status: 409,
+    description:
+      'No active upload session (UPLOAD_NOT_IN_PROGRESS), or parts missing, size mismatch or part list rejected by the storage (UPLOAD_INCOMPLETE); the session is kept on UPLOAD_INCOMPLETE',
+    schema: { $ref: getSchemaPath(ApiErrorEnvelope) },
+  })
+  async completeUpload(
+    @CurrentUser() user: JwtPayload,
+    @Param('publicId', PublicIdPipe) publicId: string,
+    @Body() dto: CompleteUploadDto,
+  ): Promise<CompleteUploadResponseDto> {
+    return this.videosService.completeUpload(user.sub, publicId, dto);
   }
 
   @Delete(':publicId/upload')

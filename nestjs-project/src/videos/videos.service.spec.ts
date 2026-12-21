@@ -3,18 +3,21 @@ import { getRepositoryToken } from '@nestjs/typeorm';
 import { QueryFailedError } from 'typeorm';
 import { ChannelsService } from '../channels/channels.service';
 import type { Channel } from '../channels/entities/channel.entity';
-import { NoSuchUpload } from '@aws-sdk/client-s3';
+import { NoSuchUpload, S3ServiceException } from '@aws-sdk/client-s3';
 import {
   FileTooLargeException,
+  UploadIncompleteException,
   UploadNotInProgressException,
   VideoNotFoundException,
 } from '../common/exceptions/domain.exception';
 import videoConfig from '../config/video.config';
 import { StorageService } from '../storage/storage.service';
+import { VideoProcessingProducer } from '../video-processing/video-processing.producer';
 import type { CreateVideoDto } from './dto/create-video.dto';
 import { Video, VideoStatus } from './entities/video.entity';
 import { VideosService } from './videos.service';
 
+const MIB = 1024 * 1024;
 const GIB = 1024 ** 3;
 
 const mockVideoConfig = {
@@ -49,6 +52,28 @@ function buildVideo(overrides: Partial<Video> = {}): Video {
   } as Video;
 }
 
+// Parts as stored for buildVideo(): 250 MiB in 100 MiB parts.
+function storedParts() {
+  return [
+    { partNumber: 1, etag: '"e1"', size: 100 * MIB },
+    { partNumber: 2, etag: '"e2"', size: 100 * MIB },
+    { partNumber: 3, etag: '"e3"', size: 50 * MIB },
+  ];
+}
+
+function clientParts() {
+  return storedParts().map(({ partNumber, etag }) => ({ partNumber, etag }));
+}
+
+function s3Error(name: string): S3ServiceException {
+  return new S3ServiceException({
+    name,
+    $fault: 'client',
+    $metadata: {},
+    message: name,
+  });
+}
+
 function uniqueViolation(column: string): QueryFailedError {
   return new QueryFailedError('INSERT INTO "videos"', [], {
     code: '23505',
@@ -68,7 +93,11 @@ describe('VideosService', () => {
     createMultipartUpload: jest.fn(),
     presignUploadPart: jest.fn(),
     abortMultipartUpload: jest.fn(),
+    listParts: jest.fn(),
+    completeMultipartUpload: jest.fn(),
+    headObject: jest.fn(),
   };
+  const videoProcessingProducer = { enqueue: jest.fn() };
 
   beforeEach(async () => {
     jest.resetAllMocks();
@@ -81,6 +110,10 @@ describe('VideosService', () => {
     storageService.abortMultipartUpload.mockResolvedValue(undefined);
     videoRepository.insert.mockResolvedValue({});
     videoRepository.update.mockResolvedValue({ affected: 1 });
+    storageService.listParts.mockResolvedValue(storedParts());
+    storageService.completeMultipartUpload.mockResolvedValue(undefined);
+    storageService.headObject.mockResolvedValue({ size: 250 * MIB });
+    videoProcessingProducer.enqueue.mockResolvedValue(undefined);
 
     const module = await Test.createTestingModule({
       providers: [
@@ -88,6 +121,10 @@ describe('VideosService', () => {
         { provide: getRepositoryToken(Video), useValue: videoRepository },
         { provide: ChannelsService, useValue: channelsService },
         { provide: StorageService, useValue: storageService },
+        {
+          provide: VideoProcessingProducer,
+          useValue: videoProcessingProducer,
+        },
         { provide: videoConfig.KEY, useValue: mockVideoConfig },
       ],
     }).compile();
@@ -290,6 +327,164 @@ describe('VideosService', () => {
         service.abortUpload('user-id', 'a1B2c3D4e5F'),
       ).rejects.toThrow('storage down');
       expect(videoRepository.update).not.toHaveBeenCalled();
+    });
+  });
+
+  describe('completeUpload', () => {
+    const complete = (parts = clientParts()) =>
+      service.completeUpload('user-id', 'a1B2c3D4e5F', { parts });
+
+    it('should complete the upload, store the real size, move to processing and enqueue', async () => {
+      videoRepository.findOne.mockResolvedValue(buildVideo());
+
+      await expect(complete()).resolves.toEqual({
+        publicId: 'a1B2c3D4e5F',
+        status: VideoStatus.PROCESSING,
+      });
+
+      expect(storageService.completeMultipartUpload).toHaveBeenCalledWith(
+        'videos/video-id/original',
+        'upload-id',
+        clientParts(),
+      );
+      expect(storageService.headObject).toHaveBeenCalledWith(
+        'videos/video-id/original',
+      );
+      expect(videoRepository.update).toHaveBeenCalledWith(
+        { id: 'video-id', status: VideoStatus.DRAFT },
+        {
+          status: VideoStatus.PROCESSING,
+          file_size: 250 * MIB,
+          upload_id: null,
+        },
+      );
+      expect(videoProcessingProducer.enqueue).toHaveBeenCalledWith('video-id');
+    });
+
+    it('should only enqueue again when the video is already processing', async () => {
+      videoRepository.findOne.mockResolvedValue(
+        buildVideo({ status: VideoStatus.PROCESSING, upload_id: null }),
+      );
+
+      await expect(complete()).resolves.toEqual({
+        publicId: 'a1B2c3D4e5F',
+        status: VideoStatus.PROCESSING,
+      });
+
+      expect(videoProcessingProducer.enqueue).toHaveBeenCalledWith('video-id');
+      expect(storageService.listParts).not.toHaveBeenCalled();
+      expect(storageService.completeMultipartUpload).not.toHaveBeenCalled();
+      expect(videoRepository.update).not.toHaveBeenCalled();
+    });
+
+    it.each([VideoStatus.READY, VideoStatus.FAILED])(
+      'should return the current status without side effects when the video is %s',
+      async (status) => {
+        videoRepository.findOne.mockResolvedValue(
+          buildVideo({ status, upload_id: null }),
+        );
+
+        await expect(complete()).resolves.toEqual({
+          publicId: 'a1B2c3D4e5F',
+          status,
+        });
+
+        expect(videoProcessingProducer.enqueue).not.toHaveBeenCalled();
+        expect(storageService.listParts).not.toHaveBeenCalled();
+        expect(videoRepository.update).not.toHaveBeenCalled();
+      },
+    );
+
+    it('should throw UploadNotInProgressException for a draft without upload session', async () => {
+      videoRepository.findOne.mockResolvedValue(
+        buildVideo({ upload_id: null }),
+      );
+
+      await expect(complete()).rejects.toBeInstanceOf(
+        UploadNotInProgressException,
+      );
+      expect(storageService.listParts).not.toHaveBeenCalled();
+    });
+
+    it.each([
+      ['a part is missing in the storage', () => storedParts().slice(0, 2)],
+      [
+        'the stored size differs from the declared size',
+        () => [
+          ...storedParts().slice(0, 2),
+          { partNumber: 3, etag: '"e3"', size: MIB },
+        ],
+      ],
+    ])(
+      'should throw UploadIncompleteException when %s, keeping the session',
+      async (_case, uploaded) => {
+        videoRepository.findOne.mockResolvedValue(buildVideo());
+        storageService.listParts.mockResolvedValue(uploaded());
+
+        await expect(complete()).rejects.toBeInstanceOf(
+          UploadIncompleteException,
+        );
+        expect(storageService.completeMultipartUpload).not.toHaveBeenCalled();
+        expect(videoRepository.update).not.toHaveBeenCalled();
+        expect(videoProcessingProducer.enqueue).not.toHaveBeenCalled();
+      },
+    );
+
+    it.each([
+      ['omits a part', () => clientParts().slice(0, 2)],
+      [
+        'repeats a part number',
+        () => [...clientParts().slice(0, 2), { partNumber: 2, etag: '"e2"' }],
+      ],
+    ])(
+      'should throw UploadIncompleteException when the client list %s',
+      async (_case, parts) => {
+        videoRepository.findOne.mockResolvedValue(buildVideo());
+
+        await expect(complete(parts())).rejects.toBeInstanceOf(
+          UploadIncompleteException,
+        );
+        expect(storageService.completeMultipartUpload).not.toHaveBeenCalled();
+      },
+    );
+
+    it.each(['InvalidPart', 'InvalidPartOrder'])(
+      'should throw UploadIncompleteException when the storage answers %s',
+      async (name) => {
+        videoRepository.findOne.mockResolvedValue(buildVideo());
+        storageService.completeMultipartUpload.mockRejectedValue(s3Error(name));
+
+        await expect(complete()).rejects.toBeInstanceOf(
+          UploadIncompleteException,
+        );
+        expect(videoRepository.update).not.toHaveBeenCalled();
+        expect(videoProcessingProducer.enqueue).not.toHaveBeenCalled();
+      },
+    );
+
+    it('should rethrow other storage errors on completion', async () => {
+      videoRepository.findOne.mockResolvedValue(buildVideo());
+      storageService.completeMultipartUpload.mockRejectedValue(
+        new Error('storage down'),
+      );
+
+      await expect(complete()).rejects.toThrow('storage down');
+      expect(videoRepository.update).not.toHaveBeenCalled();
+    });
+
+    it('should answer as a replay when a concurrent call left draft first', async () => {
+      videoRepository.findOne
+        .mockResolvedValueOnce(buildVideo())
+        .mockResolvedValueOnce(
+          buildVideo({ status: VideoStatus.PROCESSING, upload_id: null }),
+        );
+      videoRepository.update.mockResolvedValue({ affected: 0 });
+
+      await expect(complete()).resolves.toEqual({
+        publicId: 'a1B2c3D4e5F',
+        status: VideoStatus.PROCESSING,
+      });
+      expect(videoProcessingProducer.enqueue).toHaveBeenCalledTimes(1);
     });
   });
 });

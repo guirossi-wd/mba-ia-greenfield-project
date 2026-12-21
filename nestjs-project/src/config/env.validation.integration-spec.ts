@@ -17,6 +17,7 @@ const requiredEnv = {
   JWT_SECRET: 'secret',
   JWT_REFRESH_SECRET: 'refresh-secret',
   ...storageEnv,
+  QUEUE_HOST: 'queue',
 };
 
 const validate = (
@@ -78,5 +79,20 @@ describe('envValidationSchema — STORAGE_*', () => {
   it('should accept a complete storage configuration', () => {
     const { error } = validate({});
     expect(error).toBeUndefined();
+  });
+});
+
+describe('envValidationSchema — QUEUE_*', () => {
+  it('should default QUEUE_PORT to 6379 and QUEUE_PREFIX to bull', () => {
+    const { value, error } = validate({});
+    expect(error).toBeUndefined();
+    expect(value.QUEUE_PORT).toBe(6379);
+    expect(value.QUEUE_PREFIX).toBe('bull');
+  });
+
+  it('should reject a QUEUE_PREFIX containing the key separator', () => {
+    const { error } = validate({ QUEUE_PREFIX: 'test:prefix' });
+    expect(error).toBeDefined();
+    expect(error!.message).toContain('QUEUE_PREFIX');
   });
 });

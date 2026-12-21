@@ -1,7 +1,7 @@
 # phase-03-videos — Progress
 
 **Status:** in_progress
-**SIs:** 5/12 completed
+**SIs:** 6/12 completed
 
 ### SI-03.1 — Infra: dependências, serviços de storage e fila no Compose e FFmpeg na imagem
 - **Status:** completed
@@ -57,9 +57,15 @@
   - **URL nova no e2e:** a assinatura SigV4 usa carimbo de tempo com resolução de segundo, então o cenário 1.1 espera 1,1 s antes de renovar para comparar `X-Amz-Signature`.
 
 ### SI-03.6 — Endpoint POST /videos/:publicId/upload/complete: conclusão idempotente e enfileiramento
-- **Status:** pending
-- **Tests:** pending
-- **Observations:** none
+- **Status:** completed
+- **Tests:** 44 passing (video-processing.producer.integration-spec 2, video-processing-queue.module.spec 1, videos.service.spec 30 com os 18 já existentes, videos.service.integration-spec 7 com os 6 já existentes, videos.module.spec 1, videos-upload-complete.e2e-spec 5 a partir do spec `videos-upload-complete.plan.md`); suíte completa 222/222, e2e 67/67, tsc 0, eslint 0
+- **Observations:**
+  - **`@nestjs/bullmq` ^11.0.5 em vez de ^12.0.2:** a 12 é só ESM (`"type": "module"`) e o Jest com ts-jest (CommonJS) não a carrega (`SyntaxError: Unexpected token 'export'`). A 11.0.5 é CommonJS, aceita Nest 10/11 e bullmq ^6, com a mesma API (`forRootAsync`, `registerQueue`, `InjectQueue`, `getQueueToken`). Evitado configurar `transformIgnorePatterns` para transformar ESM de `node_modules`.
+  - **Lista do cliente também conferida:** além do `ListParts` (números 1..N e soma igual ao `fileSize`), o serviço exige que `parts` do corpo traga exatamente os números 1..N antes do `CompleteMultipartUpload`; sem isso, o storage concluiria com menos partes, a sessão acabaria e o `HeadObject` só acusaria depois, sem volta.
+  - **Conclusão concorrente:** se o update condicionado a `draft` não afeta linha, outra chamada saiu do rascunho antes; o serviço responde como repetição (relê o vídeo e, em `processing`, reenfileira com o mesmo `jobId`).
+  - **`HeadObject` divergente depois do complete:** responde `UPLOAD_INCOMPLETE` como o contrato pede, mas nesse ponto a sessão multipart já acabou; só ocorre se o storage divergir do `ListParts`.
+  - **`QUEUE_PREFIX` nos testes:** integração e e2e sobrescrevem o `queueConfig` com `test-<uuid>` e fazem `obliterate` da fila antes de cada teste e no fim; o Joi rejeita prefixo com `:`. `QUEUE_HOST` passou a obrigatório, então o `env.validation.integration-spec` ganhou a variável no env base e dois testes do `QUEUE_*`.
+  - **Objetos concluídos ficam no bucket:** os testes que concluem upload deixam `videos/<id>/original` de 1 a 5 MiB no bucket de dev; o `StorageService` não tem remoção de objeto e criar uma só para o teste está fora do SI.
 
 ### SI-03.7 — Endpoint GET /videos/:publicId: leitura do vídeo pelo dono
 - **Status:** pending

@@ -31,6 +31,12 @@ export const envValidationSchema = Joi.object({
   STORAGE_ACCESS_KEY: Joi.string().required(),
   STORAGE_SECRET_KEY: Joi.string().required(),
   STORAGE_BUCKET: Joi.string().required(),
+  QUEUE_HOST: Joi.string().required(),
+  QUEUE_PORT: Joi.number().port().default(6379),
+  // BullMQ key prefix; must not contain ":", which BullMQ uses as its key separator.
+  QUEUE_PREFIX: Joi.string()
+    .pattern(/^[^:]+$/)
+    .default('bull'),
   VIDEO_MAX_FILE_SIZE: Joi.number().integer().positive().default(10737418240),
   // S3 multipart: every part but the last must be 5 MiB to 5 GiB.
   VIDEO_UPLOAD_PART_SIZE: Joi.number()
