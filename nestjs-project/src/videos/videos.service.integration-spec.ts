@@ -6,6 +6,7 @@ import { DataSource, Repository } from 'typeorm';
 import { RefreshToken } from '../auth/entities/refresh-token.entity';
 import { VerificationToken } from '../auth/entities/verification-token.entity';
 import { Channel } from '../channels/entities/channel.entity';
+import { VideoNotFoundException } from '../common/exceptions/domain.exception';
 import storageConfig from '../config/storage.config';
 import videoConfig from '../config/video.config';
 import { originalKey } from '../storage/object-keys';
@@ -154,5 +155,68 @@ describe('VideosService (integration)', () => {
     const uploadId = await (createSpy.mock.results[0].value as Promise<string>);
     await expect(storageService.listParts(key, uploadId)).rejects.toThrow();
     expect(await videoRepository.count()).toBe(0);
+  });
+
+  async function createOpenDraft(): Promise<Video> {
+    const result = await videosService.createDraft(user.id, buildDto());
+    const video = await videoRepository.findOneByOrFail({
+      public_id: result.publicId,
+    });
+    openUploads.push({
+      key: originalKey(video.id),
+      uploadId: video.upload_id!,
+    });
+    return video;
+  }
+
+  describe('findOwned', () => {
+    it('should load the video of the caller channel', async () => {
+      const video = await createOpenDraft();
+
+      const found = await videosService.findOwned(user.id, video.public_id);
+
+      expect(found.id).toBe(video.id);
+    });
+
+    it('should not load a video of another channel', async () => {
+      const video = await createOpenDraft();
+      const otherUser = await dataSource.getRepository(User).save({
+        email: 'videos_svc_other@example.com',
+        password: 'hashed',
+      });
+      await dataSource.getRepository(Channel).save({
+        name: 'videos_svc_other',
+        nickname: 'videos_svc_other',
+        user_id: otherUser.id,
+      });
+
+      await expect(
+        videosService.findOwned(otherUser.id, video.public_id),
+      ).rejects.toBeInstanceOf(VideoNotFoundException);
+    });
+  });
+
+  describe('abortUpload', () => {
+    it('should abort the multipart upload in the storage and keep the draft without upload id', async () => {
+      const video = await createOpenDraft();
+      const renewed = await videosService.renewUploadParts(
+        user.id,
+        video.public_id,
+      );
+
+      await videosService.abortUpload(user.id, video.public_id);
+
+      const stored = await videoRepository.findOneByOrFail({ id: video.id });
+      expect(stored.status).toBe(VideoStatus.DRAFT);
+      expect(stored.upload_id).toBeNull();
+      await expect(
+        storageService.listParts(originalKey(video.id), video.upload_id!),
+      ).rejects.toThrow();
+      const put = await sendPresignedRequest(renewed.parts[0].url, {
+        method: 'PUT',
+        body: randomBytes(MIB),
+      });
+      expect(put.status).toBe(404);
+    });
   });
 });

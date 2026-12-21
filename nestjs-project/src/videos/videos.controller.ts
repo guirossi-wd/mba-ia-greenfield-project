@@ -1,8 +1,18 @@
-import { Body, Controller, Post } from '@nestjs/common';
+import {
+  Body,
+  Controller,
+  Delete,
+  Get,
+  HttpCode,
+  HttpStatus,
+  Param,
+  Post,
+} from '@nestjs/common';
 import {
   ApiBearerAuth,
   ApiBody,
   ApiOperation,
+  ApiParam,
   ApiResponse,
   ApiTags,
   getSchemaPath,
@@ -12,8 +22,16 @@ import type { JwtPayload } from '../auth/auth.types';
 import { CurrentUser } from '../auth/decorators/current-user.decorator';
 import { ApiErrorEnvelope } from '../common/openapi/api-error-envelope.dto';
 import { CreateVideoDto } from './dto/create-video.dto';
+import { UploadPartsResponseDto } from './dto/upload-parts-response.dto';
 import { VideoUploadResponseDto } from './dto/video-upload-response.dto';
+import { PublicIdPipe } from './public-id.pipe';
 import { VideosService } from './videos.service';
+
+const PUBLIC_ID_PARAM = {
+  name: 'publicId',
+  description: 'Public id of the video (11 characters, [0-9A-Za-z])',
+  example: 'a1B2c3D4e5F',
+} as const;
 
 @SkipThrottle()
 @ApiTags('videos')
@@ -50,5 +68,74 @@ export class VideosController {
     @Body() dto: CreateVideoDto,
   ): Promise<VideoUploadResponseDto> {
     return this.videosService.createDraft(user.sub, dto);
+  }
+
+  @Get(':publicId/upload/parts')
+  @ApiBearerAuth('access-token')
+  @ApiOperation({
+    summary: 'Renew the part URLs of the active upload',
+    description:
+      'Signs a fresh presigned PUT URL for every part of the active multipart upload, to resume an upload after the URLs expired or failed. Does not change the video.',
+  })
+  @ApiParam(PUBLIC_ID_PARAM)
+  @ApiResponse({
+    status: 200,
+    description: 'Fresh part URLs',
+    type: UploadPartsResponseDto,
+  })
+  @ApiResponse({
+    status: 401,
+    description: 'Missing or invalid access token',
+    schema: { $ref: getSchemaPath(ApiErrorEnvelope) },
+  })
+  @ApiResponse({
+    status: 404,
+    description: 'Unknown, malformed or not owned publicId (VIDEO_NOT_FOUND)',
+    schema: { $ref: getSchemaPath(ApiErrorEnvelope) },
+  })
+  @ApiResponse({
+    status: 409,
+    description:
+      'The video has no active upload session (UPLOAD_NOT_IN_PROGRESS)',
+    schema: { $ref: getSchemaPath(ApiErrorEnvelope) },
+  })
+  async renewUploadParts(
+    @CurrentUser() user: JwtPayload,
+    @Param('publicId', PublicIdPipe) publicId: string,
+  ): Promise<UploadPartsResponseDto> {
+    return this.videosService.renewUploadParts(user.sub, publicId);
+  }
+
+  @Delete(':publicId/upload')
+  @HttpCode(HttpStatus.NO_CONTENT)
+  @ApiBearerAuth('access-token')
+  @ApiOperation({
+    summary: 'Abort the active upload',
+    description:
+      'Aborts the multipart upload and discards the uploaded parts. The video stays a draft without an upload session.',
+  })
+  @ApiParam(PUBLIC_ID_PARAM)
+  @ApiResponse({ status: 204, description: 'Upload aborted' })
+  @ApiResponse({
+    status: 401,
+    description: 'Missing or invalid access token',
+    schema: { $ref: getSchemaPath(ApiErrorEnvelope) },
+  })
+  @ApiResponse({
+    status: 404,
+    description: 'Unknown, malformed or not owned publicId (VIDEO_NOT_FOUND)',
+    schema: { $ref: getSchemaPath(ApiErrorEnvelope) },
+  })
+  @ApiResponse({
+    status: 409,
+    description:
+      'The video has no active upload session (UPLOAD_NOT_IN_PROGRESS)',
+    schema: { $ref: getSchemaPath(ApiErrorEnvelope) },
+  })
+  async abortUpload(
+    @CurrentUser() user: JwtPayload,
+    @Param('publicId', PublicIdPipe) publicId: string,
+  ): Promise<void> {
+    await this.videosService.abortUpload(user.sub, publicId);
   }
 }

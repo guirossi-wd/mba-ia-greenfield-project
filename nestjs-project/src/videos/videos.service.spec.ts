@@ -3,7 +3,12 @@ import { getRepositoryToken } from '@nestjs/typeorm';
 import { QueryFailedError } from 'typeorm';
 import { ChannelsService } from '../channels/channels.service';
 import type { Channel } from '../channels/entities/channel.entity';
-import { FileTooLargeException } from '../common/exceptions/domain.exception';
+import { NoSuchUpload } from '@aws-sdk/client-s3';
+import {
+  FileTooLargeException,
+  UploadNotInProgressException,
+  VideoNotFoundException,
+} from '../common/exceptions/domain.exception';
 import videoConfig from '../config/video.config';
 import { StorageService } from '../storage/storage.service';
 import type { CreateVideoDto } from './dto/create-video.dto';
@@ -32,6 +37,18 @@ function buildDto(overrides: Partial<CreateVideoDto> = {}): CreateVideoDto {
   };
 }
 
+function buildVideo(overrides: Partial<Video> = {}): Video {
+  return {
+    id: 'video-id',
+    public_id: 'a1B2c3D4e5F',
+    channel_id: channel.id,
+    status: VideoStatus.DRAFT,
+    file_size: 250 * 1024 * 1024,
+    upload_id: 'upload-id',
+    ...overrides,
+  } as Video;
+}
+
 function uniqueViolation(column: string): QueryFailedError {
   return new QueryFailedError('INSERT INTO "videos"', [], {
     code: '23505',
@@ -41,7 +58,11 @@ function uniqueViolation(column: string): QueryFailedError {
 
 describe('VideosService', () => {
   let service: VideosService;
-  const videoRepository = { insert: jest.fn() };
+  const videoRepository = {
+    insert: jest.fn(),
+    findOne: jest.fn(),
+    update: jest.fn(),
+  };
   const channelsService = { findByUserId: jest.fn() };
   const storageService = {
     createMultipartUpload: jest.fn(),
@@ -59,6 +80,7 @@ describe('VideosService', () => {
     );
     storageService.abortMultipartUpload.mockResolvedValue(undefined);
     videoRepository.insert.mockResolvedValue({});
+    videoRepository.update.mockResolvedValue({ affected: 1 });
 
     const module = await Test.createTestingModule({
       providers: [
@@ -154,6 +176,120 @@ describe('VideosService', () => {
 
       expect(videoRepository.insert).toHaveBeenCalledTimes(5);
       expect(storageService.abortMultipartUpload).toHaveBeenCalledTimes(1);
+    });
+  });
+
+  describe('findOwned', () => {
+    it('should query by public id and the caller channel owner', async () => {
+      const video = buildVideo();
+      videoRepository.findOne.mockResolvedValue(video);
+
+      await expect(service.findOwned('user-id', video.public_id)).resolves.toBe(
+        video,
+      );
+      expect(videoRepository.findOne).toHaveBeenCalledWith({
+        where: { public_id: video.public_id, channel: { user_id: 'user-id' } },
+      });
+    });
+
+    it('should throw VideoNotFoundException when no owned video matches', async () => {
+      videoRepository.findOne.mockResolvedValue(null);
+
+      await expect(
+        service.findOwned('user-id', 'a1B2c3D4e5F'),
+      ).rejects.toBeInstanceOf(VideoNotFoundException);
+    });
+  });
+
+  describe('renewUploadParts', () => {
+    it('should presign one URL per part from the stored file size', async () => {
+      videoRepository.findOne.mockResolvedValue(buildVideo());
+
+      const result = await service.renewUploadParts('user-id', 'a1B2c3D4e5F');
+
+      expect(result.partCount).toBe(3);
+      expect(result.parts.map((part) => part.partNumber)).toEqual([1, 2, 3]);
+      expect(storageService.presignUploadPart).toHaveBeenCalledWith(
+        'videos/video-id/original',
+        'upload-id',
+        3,
+        mockVideoConfig.uploadUrlExpirySeconds,
+      );
+      expect(videoRepository.update).not.toHaveBeenCalled();
+    });
+
+    it.each([
+      ['status is not draft', { status: VideoStatus.PROCESSING }],
+      ['the session was aborted', { upload_id: null }],
+    ])(
+      'should throw UploadNotInProgressException when %s',
+      async (_case, overrides) => {
+        videoRepository.findOne.mockResolvedValue(buildVideo(overrides));
+
+        await expect(
+          service.renewUploadParts('user-id', 'a1B2c3D4e5F'),
+        ).rejects.toBeInstanceOf(UploadNotInProgressException);
+        expect(storageService.presignUploadPart).not.toHaveBeenCalled();
+      },
+    );
+  });
+
+  describe('abortUpload', () => {
+    it('should abort the multipart upload and clear the upload id keeping the draft', async () => {
+      videoRepository.findOne.mockResolvedValue(buildVideo());
+
+      await service.abortUpload('user-id', 'a1B2c3D4e5F');
+
+      expect(storageService.abortMultipartUpload).toHaveBeenCalledWith(
+        'videos/video-id/original',
+        'upload-id',
+      );
+      expect(videoRepository.update).toHaveBeenCalledWith(
+        { id: 'video-id', status: VideoStatus.DRAFT },
+        { upload_id: null },
+      );
+    });
+
+    it.each([
+      ['status is not draft', { status: VideoStatus.READY }],
+      ['the session was already aborted', { upload_id: null }],
+    ])(
+      'should throw UploadNotInProgressException when %s',
+      async (_case, overrides) => {
+        videoRepository.findOne.mockResolvedValue(buildVideo(overrides));
+
+        await expect(
+          service.abortUpload('user-id', 'a1B2c3D4e5F'),
+        ).rejects.toBeInstanceOf(UploadNotInProgressException);
+        expect(storageService.abortMultipartUpload).not.toHaveBeenCalled();
+        expect(videoRepository.update).not.toHaveBeenCalled();
+      },
+    );
+
+    it('should clear the upload id when the storage no longer knows the upload', async () => {
+      videoRepository.findOne.mockResolvedValue(buildVideo());
+      storageService.abortMultipartUpload.mockRejectedValue(
+        new NoSuchUpload({ message: 'gone', $metadata: {} }),
+      );
+
+      await service.abortUpload('user-id', 'a1B2c3D4e5F');
+
+      expect(videoRepository.update).toHaveBeenCalledWith(
+        { id: 'video-id', status: VideoStatus.DRAFT },
+        { upload_id: null },
+      );
+    });
+
+    it('should keep the upload id when the storage fails for another reason', async () => {
+      videoRepository.findOne.mockResolvedValue(buildVideo());
+      storageService.abortMultipartUpload.mockRejectedValue(
+        new Error('storage down'),
+      );
+
+      await expect(
+        service.abortUpload('user-id', 'a1B2c3D4e5F'),
+      ).rejects.toThrow('storage down');
+      expect(videoRepository.update).not.toHaveBeenCalled();
     });
   });
 });

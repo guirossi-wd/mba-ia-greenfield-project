@@ -4,12 +4,20 @@ import type { ConfigType } from '@nestjs/config';
 import { InjectRepository } from '@nestjs/typeorm';
 import { Repository, type DeepPartial } from 'typeorm';
 import { ChannelsService } from '../channels/channels.service';
-import { FileTooLargeException } from '../common/exceptions/domain.exception';
+import {
+  FileTooLargeException,
+  UploadNotInProgressException,
+  VideoNotFoundException,
+} from '../common/exceptions/domain.exception';
 import videoConfig from '../config/video.config';
 import { isPgUniqueViolationOnColumn } from '../database/postgres-errors';
 import { originalKey } from '../storage/object-keys';
-import { StorageService } from '../storage/storage.service';
+import {
+  StorageService,
+  isNoSuchUploadError,
+} from '../storage/storage.service';
 import { CreateVideoDto } from './dto/create-video.dto';
+import type { UploadPartsResponseDto } from './dto/upload-parts-response.dto';
 import type { VideoUploadResponseDto } from './dto/video-upload-response.dto';
 import { Video, VideoStatus } from './entities/video.entity';
 import { generatePublicId } from './public-id';
@@ -66,8 +74,69 @@ export class VideosService {
       throw error;
     }
 
+    return {
+      publicId,
+      status: VideoStatus.DRAFT,
+      ...(await this.presignUploadParts(key, uploadId, dto.fileSize)),
+    };
+  }
+
+  async findOwned(userId: string, publicId: string): Promise<Video> {
+    const video = await this.videoRepository.findOne({
+      where: { public_id: publicId, channel: { user_id: userId } },
+    });
+    if (!video) {
+      throw new VideoNotFoundException();
+    }
+    return video;
+  }
+
+  async renewUploadParts(
+    userId: string,
+    publicId: string,
+  ): Promise<UploadPartsResponseDto> {
+    const video = await this.findOwned(userId, publicId);
+    const uploadId = this.activeUploadId(video);
+    return this.presignUploadParts(
+      originalKey(video.id),
+      uploadId,
+      video.file_size,
+    );
+  }
+
+  async abortUpload(userId: string, publicId: string): Promise<void> {
+    const video = await this.findOwned(userId, publicId);
+    const uploadId = this.activeUploadId(video);
+    try {
+      await this.storageService.abortMultipartUpload(
+        originalKey(video.id),
+        uploadId,
+      );
+    } catch (error) {
+      if (!isNoSuchUploadError(error)) {
+        throw error;
+      }
+    }
+    await this.videoRepository.update(
+      { id: video.id, status: VideoStatus.DRAFT },
+      { upload_id: null },
+    );
+  }
+
+  private activeUploadId(video: Video): string {
+    if (video.status !== VideoStatus.DRAFT || !video.upload_id) {
+      throw new UploadNotInProgressException();
+    }
+    return video.upload_id;
+  }
+
+  private async presignUploadParts(
+    key: string,
+    uploadId: string,
+    fileSize: number,
+  ): Promise<UploadPartsResponseDto> {
     const partSize = this.config.uploadPartSize;
-    const partCount = Math.ceil(dto.fileSize / partSize);
+    const partCount = Math.ceil(fileSize / partSize);
     const expiresIn = this.config.uploadUrlExpirySeconds;
     const expiresAt = new Date(Date.now() + expiresIn * 1000).toISOString();
     const parts = await Promise.all(
@@ -81,15 +150,7 @@ export class VideosService {
         ),
       })),
     );
-
-    return {
-      publicId,
-      status: VideoStatus.DRAFT,
-      partSize,
-      partCount,
-      parts,
-      expiresAt,
-    };
+    return { partSize, partCount, parts, expiresAt };
   }
 
   private async insertDraft(

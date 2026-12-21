@@ -1,7 +1,7 @@
 # phase-03-videos — Progress
 
 **Status:** in_progress
-**SIs:** 4/12 completed
+**SIs:** 5/12 completed
 
 ### SI-03.1 — Infra: dependências, serviços de storage e fila no Compose e FFmpeg na imagem
 - **Status:** completed
@@ -47,9 +47,14 @@
   - **Fim de linha:** o prettier gravou em LF os arquivos tocados que estavam em CRLF na cópia de trabalho; o índice já é LF (`core.autocrlf=true`), então o diff só tem as linhas alteradas.
 
 ### SI-03.5 — Endpoints de sessão de upload: renovar URLs das partes e abortar
-- **Status:** pending
-- **Tests:** pending
-- **Observations:** none
+- **Status:** completed
+- **Tests:** 33 passing (public-id.pipe.spec 6, videos.service.spec 18 com os 6 já existentes, videos.service.integration-spec 6 com os 3 já existentes, videos-upload-session.e2e-spec 5 a partir do spec `videos-upload-session.plan.md`); suíte completa 203/203, e2e 62/62, tsc 0, eslint 0
+- **Observations:**
+  - **Filtro de dono numa consulta só:** `findOwned` filtra por `public_id` e `channel.user_id` com junção em `channels`, em vez de buscar o canal antes; o efeito é o mesmo filtro por `channel_id` do chamador que o plano pede.
+  - **`NoSuchUpload` detectado no StorageService:** `isNoSuchUploadError` fica em `storage.service.ts` para o SDK da AWS não vazar para o `VideosService`. O MinIO responde sucesso a um abort repetido (conferido no container), então o caso só ocorre num S3 real e é coberto pelo teste unitário.
+  - **Abort condicionado ao rascunho:** o `update` que limpa `upload_id` filtra por `status = 'draft'`, para não mexer num vídeo que a conclusão (SI-03.6) tenha passado para `processing` no meio do caminho.
+  - **DTO das partes extraído:** `UploadPartsResponseDto` (resposta do GET) virou a base do `VideoUploadResponseDto` (resposta do POST), que só acrescenta `publicId` e `status`; o `swagger.e2e-spec` e o `videos-create.e2e-spec` seguem verdes.
+  - **URL nova no e2e:** a assinatura SigV4 usa carimbo de tempo com resolução de segundo, então o cenário 1.1 espera 1,1 s antes de renovar para comparar `X-Amz-Signature`.
 
 ### SI-03.6 — Endpoint POST /videos/:publicId/upload/complete: conclusão idempotente e enfileiramento
 - **Status:** pending

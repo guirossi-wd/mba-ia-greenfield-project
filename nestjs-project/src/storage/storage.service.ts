@@ -43,6 +43,11 @@ export interface StoredObject {
   contentType?: string;
 }
 
+// S3 answers NoSuchUpload for an upload already aborted or completed; MinIO answers success.
+export function isNoSuchUploadError(error: unknown): boolean {
+  return error instanceof S3ServiceException && error.name === 'NoSuchUpload';
+}
+
 @Injectable()
 export class StorageService implements OnModuleInit {
   private readonly logger = new Logger(StorageService.name);
