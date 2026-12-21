@@ -40,18 +40,16 @@ describe('Database migrations (integration)', () => {
 
     await dataSource.initialize();
 
-    await Promise.all([
-      ...MANAGED_TABLES.map((table) =>
-        dataSource.query(`DROP TABLE IF EXISTS "${table}" CASCADE`),
-      ),
-      dataSource.query(`DROP TABLE IF EXISTS "migrations" CASCADE`),
-    ]);
+    // One statement per kind: concurrent DROP ... CASCADE on FK-linked tables deadlocks.
+    const tables = [...MANAGED_TABLES, 'migrations']
+      .map((table) => `"${table}"`)
+      .join(', ');
+    await dataSource.query(`DROP TABLE IF EXISTS ${tables} CASCADE`);
     // Enum types survive DROP TABLE; without this the first migration fails on an already-migrated DB.
-    await Promise.all(
-      MANAGED_ENUM_TYPES.map((type) =>
-        dataSource.query(`DROP TYPE IF EXISTS "public"."${type}"`),
-      ),
+    const types = MANAGED_ENUM_TYPES.map((type) => `"public"."${type}"`).join(
+      ', ',
     );
+    await dataSource.query(`DROP TYPE IF EXISTS ${types}`);
   });
 
   afterAll(async () => {
