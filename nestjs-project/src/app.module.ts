@@ -10,7 +10,9 @@ import databaseConfig from './config/database.config';
 import mailConfig from './config/mail.config';
 import storageConfig from './config/storage.config';
 import swaggerConfig from './config/swagger.config';
+import videoConfig from './config/video.config';
 import { envValidationSchema } from './config/env.validation';
+import { VideosModule } from './videos/videos.module';
 
 @Module({
   imports: [
@@ -23,6 +25,7 @@ import { envValidationSchema } from './config/env.validation';
         mailConfig,
         storageConfig,
         swaggerConfig,
+        videoConfig,
       ],
       validationSchema: envValidationSchema,
       validationOptions: { allowUnknown: true, abortEarly: false },
@@ -42,6 +45,7 @@ import { envValidationSchema } from './config/env.validation';
       }),
     }),
     AuthModule,
+    VideosModule,
   ],
   controllers: [AppController],
   providers: [AppService],

@@ -31,4 +31,27 @@ export const envValidationSchema = Joi.object({
   STORAGE_ACCESS_KEY: Joi.string().required(),
   STORAGE_SECRET_KEY: Joi.string().required(),
   STORAGE_BUCKET: Joi.string().required(),
+  VIDEO_MAX_FILE_SIZE: Joi.number().integer().positive().default(10737418240),
+  // S3 multipart: every part but the last must be 5 MiB to 5 GiB.
+  VIDEO_UPLOAD_PART_SIZE: Joi.number()
+    .integer()
+    .min(5242880)
+    .max(5368709120)
+    .default(104857600),
+  // A SigV4 presigned URL is valid for at most 7 days.
+  VIDEO_UPLOAD_URL_EXPIRY_SECONDS: Joi.number()
+    .integer()
+    .min(1)
+    .max(604800)
+    .default(3600),
+  VIDEO_STREAM_URL_EXPIRY_SECONDS: Joi.number()
+    .integer()
+    .min(1)
+    .max(604800)
+    .default(3600),
+  VIDEO_DOWNLOAD_URL_EXPIRY_SECONDS: Joi.number()
+    .integer()
+    .min(1)
+    .max(604800)
+    .default(900),
 });

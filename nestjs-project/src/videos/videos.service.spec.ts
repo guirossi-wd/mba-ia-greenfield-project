@@ -1,0 +1,159 @@
+import { Test } from '@nestjs/testing';
+import { getRepositoryToken } from '@nestjs/typeorm';
+import { QueryFailedError } from 'typeorm';
+import { ChannelsService } from '../channels/channels.service';
+import type { Channel } from '../channels/entities/channel.entity';
+import { FileTooLargeException } from '../common/exceptions/domain.exception';
+import videoConfig from '../config/video.config';
+import { StorageService } from '../storage/storage.service';
+import type { CreateVideoDto } from './dto/create-video.dto';
+import { Video, VideoStatus } from './entities/video.entity';
+import { VideosService } from './videos.service';
+
+const GIB = 1024 ** 3;
+
+const mockVideoConfig = {
+  maxFileSize: 10 * GIB,
+  uploadPartSize: 100 * 1024 * 1024,
+  uploadUrlExpirySeconds: 3600,
+  streamUrlExpirySeconds: 3600,
+  downloadUrlExpirySeconds: 900,
+};
+
+const channel = { id: 'channel-id', user_id: 'user-id' } as Channel;
+
+function buildDto(overrides: Partial<CreateVideoDto> = {}): CreateVideoDto {
+  return {
+    title: 'My video',
+    fileName: 'clip.mp4',
+    fileSize: 1024 * 1024,
+    mimeType: 'video/mp4',
+    ...overrides,
+  };
+}
+
+function uniqueViolation(column: string): QueryFailedError {
+  return new QueryFailedError('INSERT INTO "videos"', [], {
+    code: '23505',
+    detail: `Key (${column})=(abc) already exists.`,
+  } as unknown as Error);
+}
+
+describe('VideosService', () => {
+  let service: VideosService;
+  const videoRepository = { insert: jest.fn() };
+  const channelsService = { findByUserId: jest.fn() };
+  const storageService = {
+    createMultipartUpload: jest.fn(),
+    presignUploadPart: jest.fn(),
+    abortMultipartUpload: jest.fn(),
+  };
+
+  beforeEach(async () => {
+    jest.resetAllMocks();
+    channelsService.findByUserId.mockResolvedValue(channel);
+    storageService.createMultipartUpload.mockResolvedValue('upload-id');
+    storageService.presignUploadPart.mockImplementation(
+      (_key: string, _uploadId: string, partNumber: number) =>
+        Promise.resolve(`http://storage.test/part-${partNumber}`),
+    );
+    storageService.abortMultipartUpload.mockResolvedValue(undefined);
+    videoRepository.insert.mockResolvedValue({});
+
+    const module = await Test.createTestingModule({
+      providers: [
+        VideosService,
+        { provide: getRepositoryToken(Video), useValue: videoRepository },
+        { provide: ChannelsService, useValue: channelsService },
+        { provide: StorageService, useValue: storageService },
+        { provide: videoConfig.KEY, useValue: mockVideoConfig },
+      ],
+    }).compile();
+
+    service = module.get(VideosService);
+  });
+
+  describe('createDraft', () => {
+    it('should throw FileTooLargeException above the maximum size without touching the storage or the database', async () => {
+      await expect(
+        service.createDraft('user-id', buildDto({ fileSize: 10 * GIB + 1 })),
+      ).rejects.toBeInstanceOf(FileTooLargeException);
+
+      expect(storageService.createMultipartUpload).not.toHaveBeenCalled();
+      expect(videoRepository.insert).not.toHaveBeenCalled();
+    });
+
+    it('should return 103 parts for a 10 GiB file', async () => {
+      const result = await service.createDraft(
+        'user-id',
+        buildDto({ fileSize: 10 * GIB }),
+      );
+
+      expect(result.partCount).toBe(103);
+      expect(result.parts).toHaveLength(103);
+      expect(result.parts[0].partNumber).toBe(1);
+      expect(result.parts[102]).toEqual({
+        partNumber: 103,
+        url: 'http://storage.test/part-103',
+      });
+    });
+
+    it('should insert the draft in the caller channel with the upload id', async () => {
+      const result = await service.createDraft('user-id', buildDto());
+
+      expect(result.status).toBe(VideoStatus.DRAFT);
+      expect(channelsService.findByUserId).toHaveBeenCalledWith('user-id');
+      expect(videoRepository.insert).toHaveBeenCalledWith(
+        expect.objectContaining({
+          channel_id: 'channel-id',
+          upload_id: 'upload-id',
+          status: VideoStatus.DRAFT,
+          public_id: result.publicId,
+        }),
+      );
+    });
+
+    it('should retry with a new public id when the public id collides', async () => {
+      videoRepository.insert
+        .mockRejectedValueOnce(uniqueViolation('public_id'))
+        .mockResolvedValueOnce({});
+
+      const result = await service.createDraft('user-id', buildDto());
+
+      expect(videoRepository.insert).toHaveBeenCalledTimes(2);
+      const [[first], [second]] = videoRepository.insert.mock.calls as [
+        [Partial<Video>],
+        [Partial<Video>],
+      ];
+      expect(first.public_id).not.toBe(second.public_id);
+      expect(result.publicId).toBe(second.public_id);
+      expect(storageService.abortMultipartUpload).not.toHaveBeenCalled();
+    });
+
+    it('should abort the multipart upload and rethrow when the insert fails', async () => {
+      const failure = new Error('database down');
+      videoRepository.insert.mockRejectedValue(failure);
+
+      await expect(service.createDraft('user-id', buildDto())).rejects.toBe(
+        failure,
+      );
+
+      expect(storageService.abortMultipartUpload).toHaveBeenCalledWith(
+        expect.stringMatching(/^videos\/[0-9a-f-]{36}\/original$/),
+        'upload-id',
+      );
+      expect(storageService.presignUploadPart).not.toHaveBeenCalled();
+    });
+
+    it('should abort the multipart upload after exhausting public id attempts', async () => {
+      videoRepository.insert.mockRejectedValue(uniqueViolation('public_id'));
+
+      await expect(service.createDraft('user-id', buildDto())).rejects.toThrow(
+        'Could not generate a unique public id',
+      );
+
+      expect(videoRepository.insert).toHaveBeenCalledTimes(5);
+      expect(storageService.abortMultipartUpload).toHaveBeenCalledTimes(1);
+    });
+  });
+});

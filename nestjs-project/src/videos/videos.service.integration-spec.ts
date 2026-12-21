@@ -1,0 +1,158 @@
+import { randomBytes } from 'node:crypto';
+import { ConfigModule } from '@nestjs/config';
+import { Test, type TestingModule } from '@nestjs/testing';
+import { TypeOrmModule, getRepositoryToken } from '@nestjs/typeorm';
+import { DataSource, Repository } from 'typeorm';
+import { RefreshToken } from '../auth/entities/refresh-token.entity';
+import { VerificationToken } from '../auth/entities/verification-token.entity';
+import { Channel } from '../channels/entities/channel.entity';
+import storageConfig from '../config/storage.config';
+import videoConfig from '../config/video.config';
+import { originalKey } from '../storage/object-keys';
+import { StorageService } from '../storage/storage.service';
+import {
+  cleanAllTables,
+  createTestDataSource,
+} from '../test/create-test-data-source';
+import { sendPresignedRequest } from '../test/presigned-request';
+import { User } from '../users/entities/user.entity';
+import type { CreateVideoDto } from './dto/create-video.dto';
+import { Video, VideoStatus } from './entities/video.entity';
+import { VideosModule } from './videos.module';
+import { VideosService } from './videos.service';
+
+const ALL_ENTITIES = [User, Channel, RefreshToken, VerificationToken, Video];
+
+const MIB = 1024 * 1024;
+
+function buildDto(overrides: Partial<CreateVideoDto> = {}): CreateVideoDto {
+  return {
+    title: 'Integration video',
+    fileName: 'clip.mp4',
+    fileSize: MIB,
+    mimeType: 'video/mp4',
+    ...overrides,
+  };
+}
+
+describe('VideosService (integration)', () => {
+  let module: TestingModule;
+  let videosService: VideosService;
+  let storageService: StorageService;
+  let dataSource: DataSource;
+  let videoRepository: Repository<Video>;
+  let user: User;
+  let channel: Channel;
+  const openUploads: { key: string; uploadId: string }[] = [];
+
+  beforeAll(async () => {
+    module = await Test.createTestingModule({
+      imports: [
+        ConfigModule.forRoot({
+          isGlobal: true,
+          load: [storageConfig, videoConfig],
+        }),
+        TypeOrmModule.forRoot(createTestDataSource(ALL_ENTITIES).options),
+        VideosModule,
+      ],
+    }).compile();
+    await module.init();
+
+    videosService = module.get(VideosService);
+    storageService = module.get(StorageService);
+    dataSource = module.get(DataSource);
+    videoRepository = module.get(getRepositoryToken(Video));
+  }, 30_000);
+
+  afterAll(async () => {
+    await module.close();
+  });
+
+  beforeEach(async () => {
+    await cleanAllTables(dataSource);
+    user = await dataSource.getRepository(User).save({
+      email: 'videos_svc@example.com',
+      password: 'hashed',
+    });
+    channel = await dataSource.getRepository(Channel).save({
+      name: 'videos_svc',
+      nickname: 'videos_svc',
+      user_id: user.id,
+    });
+  });
+
+  afterEach(async () => {
+    while (openUploads.length > 0) {
+      const { key, uploadId } = openUploads.pop()!;
+      await storageService.abortMultipartUpload(key, uploadId);
+    }
+  });
+
+  it('should persist the draft in the caller channel with an open multipart upload', async () => {
+    const result = await videosService.createDraft(user.id, buildDto());
+
+    const video = await videoRepository.findOneByOrFail({
+      public_id: result.publicId,
+    });
+    openUploads.push({
+      key: originalKey(video.id),
+      uploadId: video.upload_id!,
+    });
+
+    expect(video.status).toBe(VideoStatus.DRAFT);
+    expect(video.channel_id).toBe(channel.id);
+    expect(video.upload_id).toEqual(expect.any(String));
+    expect(video.original_file_name).toBe('clip.mp4');
+    expect(video.file_size).toBe(MIB);
+    await expect(
+      storageService.listParts(originalKey(video.id), video.upload_id!),
+    ).resolves.toEqual([]);
+  });
+
+  it('should return public part URLs that accept the part upload', async () => {
+    const result = await videosService.createDraft(user.id, buildDto());
+    const video = await videoRepository.findOneByOrFail({
+      public_id: result.publicId,
+    });
+    openUploads.push({
+      key: originalKey(video.id),
+      uploadId: video.upload_id!,
+    });
+
+    expect(result.parts).toHaveLength(1);
+    expect(
+      result.parts[0].url.startsWith(process.env.STORAGE_PUBLIC_ENDPOINT!),
+    ).toBe(true);
+
+    const put = await sendPresignedRequest(result.parts[0].url, {
+      method: 'PUT',
+      body: randomBytes(MIB),
+    });
+
+    expect(put.status).toBe(200);
+    expect(put.headers.etag).toBeDefined();
+    const parts = await storageService.listParts(
+      originalKey(video.id),
+      video.upload_id!,
+    );
+    expect(parts).toEqual([
+      expect.objectContaining({ partNumber: 1, size: MIB }),
+    ]);
+  });
+
+  it('should abort the multipart upload when the insert fails', async () => {
+    const createSpy = jest.spyOn(storageService, 'createMultipartUpload');
+    jest
+      .spyOn(videoRepository, 'insert')
+      .mockRejectedValueOnce(new Error('insert failed'));
+
+    await expect(
+      videosService.createDraft(user.id, buildDto()),
+    ).rejects.toThrow('insert failed');
+
+    const [key] = createSpy.mock.calls[0];
+    const uploadId = await (createSpy.mock.results[0].value as Promise<string>);
+    await expect(storageService.listParts(key, uploadId)).rejects.toThrow();
+    expect(await videoRepository.count()).toBe(0);
+  });
+});

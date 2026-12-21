@@ -1,7 +1,7 @@
 # phase-03-videos — Progress
 
 **Status:** in_progress
-**SIs:** 3/12 completed
+**SIs:** 4/12 completed
 
 ### SI-03.1 — Infra: dependências, serviços de storage e fila no Compose e FFmpeg na imagem
 - **Status:** completed
@@ -36,9 +36,15 @@
   - **Migration aplicada no banco de desenvolvimento:** cleanAllTables agora apaga videos, então as suítes que o usam exigem a migration aplicada (ou o synchronize do próprio teste).
 
 ### SI-03.4 — Endpoint POST /videos: pré-cadastro do rascunho e início do upload multipart
-- **Status:** pending
-- **Tests:** pending
-- **Observations:** none
+- **Status:** completed
+- **Tests:** 34 passing (public-id.spec 2, videos.service.spec 6, videos.service.integration-spec 3, channels.service.integration-spec 5 com os 3 já existentes, videos.module.spec 1, videos-create.e2e-spec 5 a partir do spec `videos-create.plan.md`, video.entity.integration-spec 7 e channels.service.spec rodados de novo); suíte completa 184/184, e2e 57/57, tsc 0, eslint 0
+- **Observations:**
+  - **Detecção de unicidade compartilhada:** `isPgUniqueViolationOnColumn` saiu do `ChannelsService` para `src/database/postgres-errors.ts`, porque o `VideosService` é o segundo uso (colisão do `public_id`); comportamento do canal inalterado e coberto pelos testes existentes.
+  - **Canal ausente:** usuário autenticado sem canal é invariante quebrada (o cadastro cria os dois juntos); o serviço lança `Error` simples (500), já que o Error Catalog não prevê código para isso.
+  - **Validação das variáveis `VIDEO_*`:** o Joi limita a parte a 5 MiB a 5 GiB (limites do multipart S3) e as expirações a 7 dias (máximo da assinatura SigV4); sem teste novo no `env.validation.integration-spec`, que o plano não lista.
+  - **Correção fora do SI, commit próprio:** o `beforeAll` do `migrations.integration-spec.ts` derrubava as tabelas com `Promise.all`; com a FK de `videos` (SI-03.3) os `DROP ... CASCADE` concorrentes deram deadlock, o banco de dev ficou só com `channels` e a suíte inteira caiu. Agora um único `DROP TABLE` e um único `DROP TYPE`.
+  - **Timeout do Jest, commit próprio:** com o `VideosModule` no `AppModule`, a subida a frio do app (AWS SDK lido do `node_modules` montado do Windows) passa dos 5 s padrão no primeiro `beforeAll` do `auth.e2e-spec`; `testTimeout: 30000` nas duas configs do Jest, no lugar de mais um `30_000` por hook (o projeto já tinha 14).
+  - **Fim de linha:** o prettier gravou em LF os arquivos tocados que estavam em CRLF na cópia de trabalho; o índice já é LF (`core.autocrlf=true`), então o diff só tem as linhas alteradas.
 
 ### SI-03.5 — Endpoints de sessão de upload: renovar URLs das partes e abortar
 - **Status:** pending
