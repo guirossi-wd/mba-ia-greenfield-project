@@ -263,6 +263,40 @@ describe('VideosService (integration)', () => {
       expect(job?.data).toEqual({ videoId: video.id });
     });
   });
+  describe('getStreamUrl', () => {
+    it('should return a public URL that the storage answers with 206 for a Range request', async () => {
+      const video = await videoRepository.save({
+        channel_id: channel.id,
+        public_id: generatePublicId(),
+        title: 'Ready video',
+        original_file_name: 'clip.mp4',
+        mime_type: 'video/mp4',
+        file_size: 4096,
+        status: VideoStatus.READY,
+      });
+      const content = randomBytes(4096);
+      await storageService.putObject(
+        originalKey(video.id),
+        content,
+        'application/octet-stream',
+      );
+
+      const { url } = await videosService.getStreamUrl(
+        user.id,
+        video.public_id,
+      );
+      const response = await sendPresignedRequest(url, {
+        headers: { Range: 'bytes=0-1023' },
+      });
+
+      expect(url.startsWith(process.env.STORAGE_PUBLIC_ENDPOINT!)).toBe(true);
+      expect(response.status).toBe(206);
+      expect(response.headers['content-type']).toBe('video/mp4');
+      expect(response.headers['content-range']).toBe('bytes 0-1023/4096');
+      expect(response.body.equals(content.subarray(0, 1024))).toBe(true);
+    });
+  });
+
   describe('worker transitions', () => {
     const metadata = {
       durationSeconds: 12.5,

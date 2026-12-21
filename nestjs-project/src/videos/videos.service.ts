@@ -9,6 +9,7 @@ import {
   UploadIncompleteException,
   UploadNotInProgressException,
   VideoNotFoundException,
+  VideoNotReadyException,
 } from '../common/exceptions/domain.exception';
 import videoConfig from '../config/video.config';
 import { isPgUniqueViolationOnColumn } from '../database/postgres-errors';
@@ -17,15 +18,18 @@ import {
   StorageService,
   isInvalidPartListError,
   isNoSuchUploadError,
+  type PresignGetOptions,
   type UploadedPart,
 } from '../storage/storage.service';
 import { VideoProcessingProducer } from '../video-processing/video-processing.producer';
+import { attachmentDisposition } from './attachment-disposition';
 import type { CompleteUploadResponseDto } from './dto/complete-upload-response.dto';
 import type {
   CompleteUploadDto,
   CompletedPartDto,
 } from './dto/complete-upload.dto';
 import { CreateVideoDto } from './dto/create-video.dto';
+import type { MediaUrlResponseDto } from './dto/media-url-response.dto';
 import type { UploadPartsResponseDto } from './dto/upload-parts-response.dto';
 import type { VideoResponseDto } from './dto/video-response.dto';
 import type { VideoUploadResponseDto } from './dto/video-upload-response.dto';
@@ -123,6 +127,28 @@ export class VideosService {
         })
       : null;
     return this.toResponse(video, thumbnailUrl);
+  }
+
+  async getStreamUrl(
+    userId: string,
+    publicId: string,
+  ): Promise<MediaUrlResponseDto> {
+    const video = await this.findReady(userId, publicId);
+    return this.presignOriginal(video, this.config.streamUrlExpirySeconds, {
+      responseContentType: video.mime_type,
+    });
+  }
+
+  async getDownloadUrl(
+    userId: string,
+    publicId: string,
+  ): Promise<MediaUrlResponseDto> {
+    const video = await this.findReady(userId, publicId);
+    return this.presignOriginal(video, this.config.downloadUrlExpirySeconds, {
+      responseContentDisposition: attachmentDisposition(
+        video.original_file_name,
+      ),
+    });
   }
 
   async renewUploadParts(
@@ -255,6 +281,31 @@ export class VideosService {
       { status: VideoStatus.FAILED, failure_reason: reason },
     );
     return Boolean(result.affected);
+  }
+
+  private async findReady(userId: string, publicId: string): Promise<Video> {
+    const video = await this.findOwned(userId, publicId);
+    if (video.status !== VideoStatus.READY) {
+      throw new VideoNotReadyException();
+    }
+    return video;
+  }
+
+  private async presignOriginal(
+    video: Video,
+    expiresIn: number,
+    response: Pick<
+      PresignGetOptions,
+      'responseContentType' | 'responseContentDisposition'
+    >,
+  ): Promise<MediaUrlResponseDto> {
+    const expiresAt = new Date(Date.now() + expiresIn * 1000).toISOString();
+    const url = await this.storageService.presignGet(originalKey(video.id), {
+      audience: 'public',
+      expiresIn,
+      ...response,
+    });
+    return { url, expiresAt };
   }
 
   private toResponse(

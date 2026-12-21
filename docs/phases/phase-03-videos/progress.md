@@ -1,7 +1,7 @@
 # phase-03-videos — Progress
 
 **Status:** in_progress
-**SIs:** 9/12 completed
+**SIs:** 10/12 completed
 
 ### SI-03.1 — Infra: dependências, serviços de storage e fila no Compose e FFmpeg na imagem
 - **Status:** completed
@@ -98,9 +98,12 @@
   - **Objetos deixados no bucket:** o teste de integração do worker grava original e thumbnail por execução e não os remove (o `StorageService` não tem remoção de objeto), como nos SIs 03.6 e 03.7.
 
 ### SI-03.10 — Endpoints de streaming e download
-- **Status:** pending
-- **Tests:** pending
-- **Observations:** none
+- **Status:** completed
+- **Tests:** 65 passing (videos.service.spec e videos.service.integration-spec 61, com 13 unitários e 1 de integração novos; videos-media.e2e-spec 4 a partir do spec `videos-media.plan.md`); suíte completa 286/286, e2e 75/75, tsc 0, eslint 0
+- **Observations:**
+  - **Cabeçalho de download em arquivo próprio:** `attachmentDisposition` em `src/videos/attachment-disposition.ts`. O fallback ASCII remove acentos (NFD) e troca por `_` aspas, barra invertida e qualquer caractere fora do ASCII imprimível; o `filename*` usa `encodeURIComponent` e codifica também `'()*`, como pede a RFC 5987.
+  - **`Content-Type` vem da assinatura:** os testes de integração e e2e gravam o original como `application/octet-stream` e conferem `video/mp4` na resposta, provando que o `ResponseContentType` da URL é o que vale.
+  - **Originais deixados no bucket:** o e2e e a integração gravam 4 KiB em `videos/<id>/original` por execução e não removem, pela mesma razão dos SIs 03.6, 03.7 e 03.9.
 
 ### SI-03.11 — Teste e2e do fluxo completo: upload, processamento, streaming e download
 - **Status:** pending

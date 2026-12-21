@@ -9,6 +9,7 @@ import {
   UploadIncompleteException,
   UploadNotInProgressException,
   VideoNotFoundException,
+  VideoNotReadyException,
 } from '../common/exceptions/domain.exception';
 import videoConfig from '../config/video.config';
 import { StorageService } from '../storage/storage.service';
@@ -369,6 +370,132 @@ describe('VideosService', () => {
         service.getOwned('other-user', 'a1B2c3D4e5F'),
       ).rejects.toBeInstanceOf(VideoNotFoundException);
     });
+  });
+
+  describe('media URLs', () => {
+    const now = new Date('2026-12-21T12:00:00.000Z');
+
+    function readyVideo(overrides: Partial<Video> = {}): Video {
+      return buildVideo({
+        status: VideoStatus.READY,
+        upload_id: null,
+        mime_type: 'video/mp4',
+        original_file_name: 'clip.mp4',
+        ...overrides,
+      });
+    }
+
+    beforeEach(() => {
+      jest.useFakeTimers({ now, doNotFake: ['nextTick', 'setImmediate'] });
+      storageService.presignGet.mockResolvedValue(
+        'http://storage.test/original',
+      );
+    });
+
+    afterEach(() => {
+      jest.useRealTimers();
+    });
+
+    describe.each([
+      [
+        'getStreamUrl',
+        (s: VideosService) => s.getStreamUrl('user-id', 'a1B2c3D4e5F'),
+      ],
+      [
+        'getDownloadUrl',
+        (s: VideosService) => s.getDownloadUrl('user-id', 'a1B2c3D4e5F'),
+      ],
+    ])('%s', (_name, call) => {
+      it.each([VideoStatus.DRAFT, VideoStatus.PROCESSING, VideoStatus.FAILED])(
+        'should reject a %s video with VIDEO_NOT_READY without signing',
+        async (status) => {
+          videoRepository.findOne.mockResolvedValue(readyVideo({ status }));
+
+          await expect(call(service)).rejects.toBeInstanceOf(
+            VideoNotReadyException,
+          );
+          expect(storageService.presignGet).not.toHaveBeenCalled();
+        },
+      );
+
+      it('should reject a video the caller does not own with VIDEO_NOT_FOUND', async () => {
+        videoRepository.findOne.mockResolvedValue(null);
+
+        await expect(call(service)).rejects.toBeInstanceOf(
+          VideoNotFoundException,
+        );
+      });
+    });
+
+    it('should sign the original with the stored content type for the stream URL, valid for the stream expiry', async () => {
+      videoRepository.findOne.mockResolvedValue(
+        readyVideo({ mime_type: 'video/webm' }),
+      );
+
+      const result = await service.getStreamUrl('user-id', 'a1B2c3D4e5F');
+
+      expect(storageService.presignGet).toHaveBeenCalledWith(
+        'videos/video-id/original',
+        {
+          audience: 'public',
+          expiresIn: mockVideoConfig.streamUrlExpirySeconds,
+          responseContentType: 'video/webm',
+        },
+      );
+      expect(result).toEqual({
+        url: 'http://storage.test/original',
+        expiresAt: '2026-12-21T13:00:00.000Z',
+      });
+    });
+
+    it('should sign the original as an attachment for the download URL, valid for the download expiry', async () => {
+      videoRepository.findOne.mockResolvedValue(readyVideo());
+
+      const result = await service.getDownloadUrl('user-id', 'a1B2c3D4e5F');
+
+      expect(storageService.presignGet).toHaveBeenCalledWith(
+        'videos/video-id/original',
+        {
+          audience: 'public',
+          expiresIn: mockVideoConfig.downloadUrlExpirySeconds,
+          responseContentDisposition:
+            'attachment; filename="clip.mp4"; filename*=UTF-8\'\'clip.mp4',
+        },
+      );
+      expect(result.expiresAt).toBe('2026-12-21T12:15:00.000Z');
+    });
+
+    it.each([
+      [
+        'accents and spaces',
+        'aula de revisão.mp4',
+        'attachment; filename="aula de revisao.mp4"; filename*=UTF-8\'\'aula%20de%20revis%C3%A3o.mp4',
+      ],
+      [
+        'quotes and a backslash',
+        'meu "melhor" \\ vídeo.mp4',
+        'attachment; filename="meu _melhor_ _ video.mp4"; filename*=UTF-8\'\'meu%20%22melhor%22%20%5C%20v%C3%ADdeo.mp4',
+      ],
+      [
+        'characters without an ASCII form and RFC 5987 reserved ones',
+        "日本 (it's)*.mp4",
+        "attachment; filename=\"__ (it's)*.mp4\"; filename*=UTF-8''%E6%97%A5%E6%9C%AC%20%28it%27s%29%2A.mp4",
+      ],
+    ])(
+      'should build the attachment header for a name with %s',
+      async (_case, fileName, expected) => {
+        videoRepository.findOne.mockResolvedValue(
+          readyVideo({ original_file_name: fileName }),
+        );
+
+        await service.getDownloadUrl('user-id', 'a1B2c3D4e5F');
+
+        expect(storageService.presignGet).toHaveBeenCalledWith(
+          expect.any(String),
+          expect.objectContaining({ responseContentDisposition: expected }),
+        );
+      },
+    );
   });
 
   describe('renewUploadParts', () => {

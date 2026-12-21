@@ -24,6 +24,7 @@ import { ApiErrorEnvelope } from '../common/openapi/api-error-envelope.dto';
 import { CompleteUploadResponseDto } from './dto/complete-upload-response.dto';
 import { CompleteUploadDto } from './dto/complete-upload.dto';
 import { CreateVideoDto } from './dto/create-video.dto';
+import { MediaUrlResponseDto } from './dto/media-url-response.dto';
 import { UploadPartsResponseDto } from './dto/upload-parts-response.dto';
 import { VideoResponseDto } from './dto/video-response.dto';
 import { VideoUploadResponseDto } from './dto/video-upload-response.dto';
@@ -101,6 +102,76 @@ export class VideosController {
     @Param('publicId', PublicIdPipe) publicId: string,
   ): Promise<VideoResponseDto> {
     return this.videosService.getOwned(user.sub, publicId);
+  }
+
+  @Get(':publicId/stream')
+  @ApiBearerAuth('access-token')
+  @ApiOperation({
+    summary: 'Get a playback URL of a ready video',
+    description:
+      'Returns a presigned GET URL of the original file, valid for 1 hour. The player reads it straight from the storage, which answers Range requests with 206.',
+  })
+  @ApiParam(PUBLIC_ID_PARAM)
+  @ApiResponse({
+    status: 200,
+    description: 'Playback URL',
+    type: MediaUrlResponseDto,
+  })
+  @ApiResponse({
+    status: 401,
+    description: 'Missing or invalid access token',
+    schema: { $ref: getSchemaPath(ApiErrorEnvelope) },
+  })
+  @ApiResponse({
+    status: 404,
+    description: 'Unknown, malformed or not owned publicId (VIDEO_NOT_FOUND)',
+    schema: { $ref: getSchemaPath(ApiErrorEnvelope) },
+  })
+  @ApiResponse({
+    status: 409,
+    description: 'The video is not ready (VIDEO_NOT_READY)',
+    schema: { $ref: getSchemaPath(ApiErrorEnvelope) },
+  })
+  async stream(
+    @CurrentUser() user: JwtPayload,
+    @Param('publicId', PublicIdPipe) publicId: string,
+  ): Promise<MediaUrlResponseDto> {
+    return this.videosService.getStreamUrl(user.sub, publicId);
+  }
+
+  @Get(':publicId/download')
+  @ApiBearerAuth('access-token')
+  @ApiOperation({
+    summary: 'Get a download URL of a ready video',
+    description:
+      'Returns a presigned GET URL of the original file, valid for 15 minutes, that makes the browser save the file with its original name (Content-Disposition: attachment).',
+  })
+  @ApiParam(PUBLIC_ID_PARAM)
+  @ApiResponse({
+    status: 200,
+    description: 'Download URL',
+    type: MediaUrlResponseDto,
+  })
+  @ApiResponse({
+    status: 401,
+    description: 'Missing or invalid access token',
+    schema: { $ref: getSchemaPath(ApiErrorEnvelope) },
+  })
+  @ApiResponse({
+    status: 404,
+    description: 'Unknown, malformed or not owned publicId (VIDEO_NOT_FOUND)',
+    schema: { $ref: getSchemaPath(ApiErrorEnvelope) },
+  })
+  @ApiResponse({
+    status: 409,
+    description: 'The video is not ready (VIDEO_NOT_READY)',
+    schema: { $ref: getSchemaPath(ApiErrorEnvelope) },
+  })
+  async download(
+    @CurrentUser() user: JwtPayload,
+    @Param('publicId', PublicIdPipe) publicId: string,
+  ): Promise<MediaUrlResponseDto> {
+    return this.videosService.getDownloadUrl(user.sub, publicId);
   }
 
   @Get(':publicId/upload/parts')
