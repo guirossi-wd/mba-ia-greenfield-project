@@ -12,7 +12,7 @@ import {
 } from '../common/exceptions/domain.exception';
 import videoConfig from '../config/video.config';
 import { isPgUniqueViolationOnColumn } from '../database/postgres-errors';
-import { originalKey } from '../storage/object-keys';
+import { originalKey, thumbnailKey } from '../storage/object-keys';
 import {
   StorageService,
   isInvalidPartListError,
@@ -27,10 +27,11 @@ import type {
 } from './dto/complete-upload.dto';
 import { CreateVideoDto } from './dto/create-video.dto';
 import type { UploadPartsResponseDto } from './dto/upload-parts-response.dto';
+import type { VideoResponseDto } from './dto/video-response.dto';
 import type { VideoUploadResponseDto } from './dto/video-upload-response.dto';
 import { Video, VideoStatus } from './entities/video.entity';
 import { generatePublicId } from './public-id';
-import { PUBLIC_ID } from './videos.constants';
+import { PUBLIC_ID, THUMBNAIL_URL_EXPIRY_SECONDS } from './videos.constants';
 
 @Injectable()
 export class VideosService {
@@ -99,6 +100,18 @@ export class VideosService {
       throw new VideoNotFoundException();
     }
     return video;
+  }
+
+  async getOwned(userId: string, publicId: string): Promise<VideoResponseDto> {
+    const video = await this.findOwned(userId, publicId);
+    const ready = video.status === VideoStatus.READY;
+    const thumbnailUrl = ready
+      ? await this.storageService.presignGet(thumbnailKey(video.id), {
+          audience: 'public',
+          expiresIn: THUMBNAIL_URL_EXPIRY_SECONDS,
+        })
+      : null;
+    return this.toResponse(video, thumbnailUrl);
   }
 
   async renewUploadParts(
@@ -195,6 +208,39 @@ export class VideosService {
 
     await this.videoProcessingProducer.enqueue(video.id);
     return { publicId, status: VideoStatus.PROCESSING };
+  }
+
+  private toResponse(
+    video: Video,
+    thumbnailUrl: string | null,
+  ): VideoResponseDto {
+    const ready = video.status === VideoStatus.READY;
+    return {
+      publicId: video.public_id,
+      title: video.title,
+      description: video.description,
+      status: video.status,
+      fileName: video.original_file_name,
+      mimeType: video.mime_type,
+      fileSize: video.file_size,
+      // The worker sets these columns together with the ready status, so they are non-null there.
+      metadata: ready
+        ? {
+            durationSeconds: video.duration_seconds!,
+            width: video.width!,
+            height: video.height!,
+            videoCodec: video.video_codec!,
+            audioCodec: video.audio_codec,
+            containerFormat: video.container_format!,
+            bitrate: video.bitrate,
+          }
+        : null,
+      failureReason:
+        video.status === VideoStatus.FAILED ? video.failure_reason : null,
+      thumbnailUrl,
+      createdAt: video.created_at.toISOString(),
+      updatedAt: video.updated_at.toISOString(),
+    };
   }
 
   private coversAllParts(

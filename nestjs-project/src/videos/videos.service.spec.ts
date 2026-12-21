@@ -96,6 +96,7 @@ describe('VideosService', () => {
     listParts: jest.fn(),
     completeMultipartUpload: jest.fn(),
     headObject: jest.fn(),
+    presignGet: jest.fn(),
   };
   const videoProcessingProducer = { enqueue: jest.fn() };
 
@@ -234,6 +235,138 @@ describe('VideosService', () => {
 
       await expect(
         service.findOwned('user-id', 'a1B2c3D4e5F'),
+      ).rejects.toBeInstanceOf(VideoNotFoundException);
+    });
+  });
+
+  describe('getOwned', () => {
+    const createdAt = new Date('2026-12-21T10:00:00.000Z');
+    const updatedAt = new Date('2026-12-21T11:00:00.000Z');
+    const metadataColumns = {
+      duration_seconds: 12.5,
+      width: 1280,
+      height: 720,
+      video_codec: 'h264',
+      audio_codec: null,
+      container_format: 'mov,mp4,m4a,3gp,3g2,mj2',
+      bitrate: 2_000_000,
+    };
+
+    function storedVideo(overrides: Partial<Video>): Video {
+      return buildVideo({
+        title: 'My video',
+        description: null,
+        original_file_name: 'clip.mp4',
+        mime_type: 'video/mp4',
+        upload_id: null,
+        failure_reason: null,
+        created_at: createdAt,
+        updated_at: updatedAt,
+        ...overrides,
+      });
+    }
+
+    beforeEach(() => {
+      storageService.presignGet.mockResolvedValue(
+        'http://storage.test/thumbnail',
+      );
+    });
+
+    it('should map a draft without metadata, failure reason or thumbnail', async () => {
+      videoRepository.findOne.mockResolvedValue(
+        storedVideo({ status: VideoStatus.DRAFT, upload_id: 'upload-id' }),
+      );
+
+      const result = await service.getOwned('user-id', 'a1B2c3D4e5F');
+
+      expect(result).toEqual({
+        publicId: 'a1B2c3D4e5F',
+        title: 'My video',
+        description: null,
+        status: VideoStatus.DRAFT,
+        fileName: 'clip.mp4',
+        mimeType: 'video/mp4',
+        fileSize: 250 * MIB,
+        metadata: null,
+        failureReason: null,
+        thumbnailUrl: null,
+        createdAt: '2026-12-21T10:00:00.000Z',
+        updatedAt: '2026-12-21T11:00:00.000Z',
+      });
+      expect(storageService.presignGet).not.toHaveBeenCalled();
+    });
+
+    it('should map a ready video with metadata and a public thumbnail URL valid for 1 hour', async () => {
+      videoRepository.findOne.mockResolvedValue(
+        storedVideo({ status: VideoStatus.READY, ...metadataColumns }),
+      );
+
+      const result = await service.getOwned('user-id', 'a1B2c3D4e5F');
+
+      expect(result.metadata).toEqual({
+        durationSeconds: 12.5,
+        width: 1280,
+        height: 720,
+        videoCodec: 'h264',
+        audioCodec: null,
+        containerFormat: 'mov,mp4,m4a,3gp,3g2,mj2',
+        bitrate: 2_000_000,
+      });
+      expect(result.thumbnailUrl).toBe('http://storage.test/thumbnail');
+      expect(result.failureReason).toBeNull();
+      expect(storageService.presignGet).toHaveBeenCalledWith(
+        'videos/video-id/thumbnail.jpg',
+        { audience: 'public', expiresIn: 3600 },
+      );
+    });
+
+    it('should map a failed video with its reason and without metadata or thumbnail', async () => {
+      videoRepository.findOne.mockResolvedValue(
+        storedVideo({
+          status: VideoStatus.FAILED,
+          failure_reason: 'No video stream found in the uploaded file',
+        }),
+      );
+
+      const result = await service.getOwned('user-id', 'a1B2c3D4e5F');
+
+      expect(result.failureReason).toBe(
+        'No video stream found in the uploaded file',
+      );
+      expect(result.metadata).toBeNull();
+      expect(result.thumbnailUrl).toBeNull();
+      expect(storageService.presignGet).not.toHaveBeenCalled();
+    });
+
+    it('should hide metadata columns while the video is still processing', async () => {
+      videoRepository.findOne.mockResolvedValue(
+        storedVideo({ status: VideoStatus.PROCESSING, ...metadataColumns }),
+      );
+
+      const result = await service.getOwned('user-id', 'a1B2c3D4e5F');
+
+      expect(result.metadata).toBeNull();
+      expect(result.thumbnailUrl).toBeNull();
+    });
+
+    it('should never expose internal ids or the upload id', async () => {
+      videoRepository.findOne.mockResolvedValue(
+        storedVideo({ status: VideoStatus.DRAFT, upload_id: 'upload-id' }),
+      );
+
+      const result = await service.getOwned('user-id', 'a1B2c3D4e5F');
+
+      const serialized = JSON.stringify(result);
+      expect(serialized).not.toContain('video-id');
+      expect(serialized).not.toContain(channel.id);
+      expect(serialized).not.toContain('upload-id');
+    });
+
+    it('should throw VideoNotFoundException when the caller does not own the video', async () => {
+      videoRepository.findOne.mockResolvedValue(null);
+
+      await expect(
+        service.getOwned('other-user', 'a1B2c3D4e5F'),
       ).rejects.toBeInstanceOf(VideoNotFoundException);
     });
   });

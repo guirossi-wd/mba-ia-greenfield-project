@@ -25,6 +25,7 @@ import { CompleteUploadResponseDto } from './dto/complete-upload-response.dto';
 import { CompleteUploadDto } from './dto/complete-upload.dto';
 import { CreateVideoDto } from './dto/create-video.dto';
 import { UploadPartsResponseDto } from './dto/upload-parts-response.dto';
+import { VideoResponseDto } from './dto/video-response.dto';
 import { VideoUploadResponseDto } from './dto/video-upload-response.dto';
 import { PublicIdPipe } from './public-id.pipe';
 import { VideosService } from './videos.service';
@@ -70,6 +71,36 @@ export class VideosController {
     @Body() dto: CreateVideoDto,
   ): Promise<VideoUploadResponseDto> {
     return this.videosService.createDraft(user.sub, dto);
+  }
+
+  @Get(':publicId')
+  @ApiBearerAuth('access-token')
+  @ApiOperation({
+    summary: 'Get a video of the caller',
+    description:
+      'Returns the video with its processing status. metadata and thumbnailUrl are filled only when ready; failureReason only when failed.',
+  })
+  @ApiParam(PUBLIC_ID_PARAM)
+  @ApiResponse({
+    status: 200,
+    description: 'The video',
+    type: VideoResponseDto,
+  })
+  @ApiResponse({
+    status: 401,
+    description: 'Missing or invalid access token',
+    schema: { $ref: getSchemaPath(ApiErrorEnvelope) },
+  })
+  @ApiResponse({
+    status: 404,
+    description: 'Unknown, malformed or not owned publicId (VIDEO_NOT_FOUND)',
+    schema: { $ref: getSchemaPath(ApiErrorEnvelope) },
+  })
+  async findOne(
+    @CurrentUser() user: JwtPayload,
+    @Param('publicId', PublicIdPipe) publicId: string,
+  ): Promise<VideoResponseDto> {
+    return this.videosService.getOwned(user.sub, publicId);
   }
 
   @Get(':publicId/upload/parts')

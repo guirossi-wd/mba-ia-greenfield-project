@@ -1,7 +1,7 @@
 # phase-03-videos — Progress
 
 **Status:** in_progress
-**SIs:** 6/12 completed
+**SIs:** 7/12 completed
 
 ### SI-03.1 — Infra: dependências, serviços de storage e fila no Compose e FFmpeg na imagem
 - **Status:** completed
@@ -68,9 +68,13 @@
   - **Objetos concluídos ficam no bucket:** os testes que concluem upload deixam `videos/<id>/original` de 1 a 5 MiB no bucket de dev; o `StorageService` não tem remoção de objeto e criar uma só para o teste está fora do SI.
 
 ### SI-03.7 — Endpoint GET /videos/:publicId: leitura do vídeo pelo dono
-- **Status:** pending
-- **Tests:** pending
-- **Observations:** none
+- **Status:** completed
+- **Tests:** 39 passing (videos.service.spec 35 com os 29 já existentes, videos-get.e2e-spec 4 a partir do spec `videos-get.plan.md`); suíte completa 228/228, e2e 71/71, tsc 0, eslint 0
+- **Observations:**
+  - **Validade da thumbnail como constante:** `THUMBNAIL_URL_EXPIRY_SECONDS = 3600` em `videos.constants.ts`, porque o contrato fixa 1h e o `videoConfig` não tem variável para a thumbnail.
+  - **Metadados só em `ready`:** o mapeamento devolve `metadata: null` em qualquer outro status, mesmo que as colunas estejam preenchidas (caso coberto no unitário); em `ready` as colunas obrigatórias do contrato são lidas com non-null assertion, já que o worker (SI-03.9) as grava junto com a transição.
+  - **`failureReason` só em `failed`:** o campo sai `null` fora de `failed`, mesmo que a coluna tenha valor (o reprocessamento, fora desta fase, levaria `failed` a `processing`).
+  - **Thumbnails deixadas no bucket:** o e2e grava uma JPEG mínima em `videos/<id>/thumbnail.jpg` por execução e não a remove, pela mesma razão do SI-03.6 (o `StorageService` não tem remoção de objeto).
 
 ### SI-03.8 — Criar o adaptador de FFmpeg sobre spawn
 - **Status:** pending
