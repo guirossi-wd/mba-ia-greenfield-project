@@ -1,7 +1,7 @@
 # phase-03-videos — Progress
 
 **Status:** in_progress
-**SIs:** 7/12 completed
+**SIs:** 8/12 completed
 
 ### SI-03.1 — Infra: dependências, serviços de storage e fila no Compose e FFmpeg na imagem
 - **Status:** completed
@@ -77,9 +77,13 @@
   - **Thumbnails deixadas no bucket:** o e2e grava uma JPEG mínima em `videos/<id>/thumbnail.jpg` por execução e não a remove, pela mesma razão do SI-03.6 (o `StorageService` não tem remoção de objeto).
 
 ### SI-03.8 — Criar o adaptador de FFmpeg sobre spawn
-- **Status:** pending
-- **Tests:** pending
-- **Observations:** none
+- **Status:** completed
+- **Tests:** 19 passing (ffmpeg.service.spec 11, ffmpeg.service.integration-spec 7, media.module.spec 1); suíte completa 247/247, e2e 71/71, tsc 0, eslint 0
+- **Observations:**
+  - **Classificação do erro do `ffprobe`:** código diferente de zero com `Invalid data found when processing input` ou `moov atom not found` no stderr vira `MediaUnreadableError` (sem retentativa); qualquer outro (403, DNS, I/O, timeout, falha ao iniciar o processo) vira `MediaProcessingError`, recuperável. Na dúvida, o erro é tratado como recuperável.
+  - **Duração ausente:** stream de vídeo sem duração no `format` nem no stream, ou sem largura, altura ou codec, lança `MediaUnreadableError`, porque o contrato do GET exige esses campos em `ready`.
+  - **Timeouts por injeção:** 60 s e 120 s ficam no token `FFMPEG_TIMEOUTS` provido pelo `MediaModule`; o teste de integração sobrescreve com 1 s para provar o `SIGKILL` contra um servidor HTTP local que não responde.
+  - **Mensagens dos erros:** `NoVideoStreamError` e `MediaUnreadableError` já trazem o texto do `failure_reason` do Error Catalog; todas as mensagens geradas a partir do stderr passam pelo `sanitizeMediaError`.
 
 ### SI-03.9 — Criar o worker: processamento do vídeo, thumbnail e transições de status
 - **Status:** pending
