@@ -22,6 +22,8 @@ services:
       context: .
       dockerfile: Dockerfile.dev
     command: npm run start:worker:dev
+    # Exits with an error until "npm install" has run in nestjs-api; retries until it can start.
+    restart: on-failure
     volumes:
       - .:/home/node/app
     depends_on:
