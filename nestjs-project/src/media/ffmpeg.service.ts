@@ -1,6 +1,7 @@
 import { spawn } from 'node:child_process';
 import { Inject, Injectable } from '@nestjs/common';
 import {
+  ALLOWED_INPUT_FORMATS,
   FFMPEG_TIMEOUTS,
   MAX_STDERR_BYTES,
   THUMBNAIL_POSITION,
@@ -126,6 +127,8 @@ export class FfmpegService {
         'json',
         '-show_format',
         '-show_streams',
+        '-format_whitelist',
+        ALLOWED_INPUT_FORMATS,
         input,
       ],
       this.timeouts.probeMs,
@@ -161,6 +164,8 @@ export class FfmpegService {
         'error',
         '-ss',
         position.toFixed(3),
+        '-format_whitelist',
+        ALLOWED_INPUT_FORMATS,
         '-i',
         input,
         '-frames:v',
