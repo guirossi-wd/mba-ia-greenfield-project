@@ -18,7 +18,9 @@ import {
   StorageService,
   isInvalidPartListError,
   isNoSuchUploadError,
+  isObjectNotFoundError,
   type PresignGetOptions,
+  type StoredObject,
   type UploadedPart,
 } from '../storage/storage.service';
 import { VideoProcessingProducer } from '../video-processing/video-processing.producer';
@@ -200,32 +202,16 @@ export class VideosService {
     }
 
     const uploadId = this.activeUploadId(video);
-    const key = originalKey(video.id);
-    const expectedParts = Math.ceil(
-      video.file_size / this.config.uploadPartSize,
-    );
-    const uploaded = await this.storageService.listParts(key, uploadId);
-    if (
-      !this.coversAllParts(uploaded, expectedParts, video.file_size) ||
-      !this.listsAllParts(dto.parts, expectedParts)
-    ) {
-      throw new UploadIncompleteException();
-    }
-
     try {
-      await this.storageService.completeMultipartUpload(
-        key,
-        uploadId,
-        dto.parts,
-      );
+      await this.completeObject(video, uploadId, dto.parts);
     } catch (error) {
-      if (isInvalidPartListError(error)) {
-        throw new UploadIncompleteException();
+      // An earlier or concurrent call may have completed the object without reaching the update below.
+      if (!isNoSuchUploadError(error)) {
+        throw error;
       }
-      throw error;
     }
 
-    const stored = await this.storageService.headObject(key);
+    const stored = await this.headOriginal(video.id);
     if (stored.size !== video.file_size) {
       throw new UploadIncompleteException();
     }
@@ -281,6 +267,45 @@ export class VideosService {
       { status: VideoStatus.FAILED, failure_reason: reason },
     );
     return Boolean(result.affected);
+  }
+
+  private async completeObject(
+    video: Video,
+    uploadId: string,
+    parts: CompletedPartDto[],
+  ): Promise<void> {
+    const key = originalKey(video.id);
+    const expectedParts = Math.ceil(
+      video.file_size / this.config.uploadPartSize,
+    );
+    const uploaded = await this.storageService.listParts(key, uploadId);
+    if (
+      !this.coversAllParts(uploaded, expectedParts, video.file_size) ||
+      !this.listsAllParts(parts, expectedParts)
+    ) {
+      throw new UploadIncompleteException();
+    }
+
+    try {
+      await this.storageService.completeMultipartUpload(key, uploadId, parts);
+    } catch (error) {
+      if (isInvalidPartListError(error)) {
+        throw new UploadIncompleteException();
+      }
+      throw error;
+    }
+  }
+
+  private async headOriginal(videoId: string): Promise<StoredObject> {
+    try {
+      return await this.storageService.headObject(originalKey(videoId));
+    } catch (error) {
+      if (isObjectNotFoundError(error)) {
+        // Neither a session nor an object: the upload was aborted in the storage.
+        throw new UploadNotInProgressException();
+      }
+      throw error;
+    }
   }
 
   private async findReady(userId: string, publicId: string): Promise<Video> {

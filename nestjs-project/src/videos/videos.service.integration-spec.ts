@@ -8,7 +8,10 @@ import { DataSource, Repository } from 'typeorm';
 import { RefreshToken } from '../auth/entities/refresh-token.entity';
 import { VerificationToken } from '../auth/entities/verification-token.entity';
 import { Channel } from '../channels/entities/channel.entity';
-import { VideoNotFoundException } from '../common/exceptions/domain.exception';
+import {
+  UploadNotInProgressException,
+  VideoNotFoundException,
+} from '../common/exceptions/domain.exception';
 import queueConfig from '../config/queue.config';
 import storageConfig from '../config/storage.config';
 import videoConfig from '../config/video.config';
@@ -262,7 +265,55 @@ describe('VideosService (integration)', () => {
       const job = await queue.getJob(video.id);
       expect(job?.data).toEqual({ videoId: video.id });
     });
+
+    it('should finish on retry when the first call failed after the storage completed the object', async () => {
+      const result = await videosService.createDraft(user.id, buildDto());
+      const video = await videoRepository.findOneByOrFail({
+        public_id: result.publicId,
+      });
+      const put = await sendPresignedRequest(result.parts[0].url, {
+        method: 'PUT',
+        body: randomBytes(MIB),
+      });
+      const dto = {
+        parts: [{ partNumber: 1, etag: put.headers.etag as string }],
+      };
+      jest
+        .spyOn(storageService, 'headObject')
+        .mockRejectedValueOnce(new Error('storage down'));
+      await expect(
+        videosService.completeUpload(user.id, video.public_id, dto),
+      ).rejects.toThrow('storage down');
+
+      await expect(
+        videosService.completeUpload(user.id, video.public_id, dto),
+      ).resolves.toEqual({
+        publicId: video.public_id,
+        status: VideoStatus.PROCESSING,
+      });
+
+      const stored = await videoRepository.findOneByOrFail({ id: video.id });
+      expect(stored.status).toBe(VideoStatus.PROCESSING);
+      expect(stored.upload_id).toBeNull();
+      const job = await queue.getJob(video.id);
+      expect(job?.data).toEqual({ videoId: video.id });
+    });
   });
+
+  it('should reject the completion when the session was aborted straight in the storage', async () => {
+    const video = await createOpenDraft();
+    await storageService.abortMultipartUpload(
+      originalKey(video.id),
+      video.upload_id!,
+    );
+
+    await expect(
+      videosService.completeUpload(user.id, video.public_id, {
+        parts: [{ partNumber: 1, etag: '"etag"' }],
+      }),
+    ).rejects.toBeInstanceOf(UploadNotInProgressException);
+  });
+
   describe('getStreamUrl', () => {
     it('should return a public URL that the storage answers with 206 for a Range request', async () => {
       const video = await videoRepository.save({

@@ -48,6 +48,11 @@ export function isNoSuchUploadError(error: unknown): boolean {
   return error instanceof S3ServiceException && error.name === 'NoSuchUpload';
 }
 
+// HeadObject has no response body, so the SDK names the missing key NotFound.
+export function isObjectNotFoundError(error: unknown): boolean {
+  return error instanceof S3ServiceException && error.name === 'NotFound';
+}
+
 // The storage rejected the part list sent to CompleteMultipartUpload.
 export function isInvalidPartListError(error: unknown): boolean {
   return (

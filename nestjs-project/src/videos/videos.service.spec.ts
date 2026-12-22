@@ -732,6 +732,36 @@ describe('VideosService', () => {
       expect(videoRepository.update).not.toHaveBeenCalled();
     });
 
+    it.each(['listParts', 'completeMultipartUpload'] as const)(
+      'should move to processing when %s finds the session gone but the object is complete',
+      async (method) => {
+        videoRepository.findOne.mockResolvedValue(buildVideo());
+        storageService[method].mockRejectedValue(s3Error('NoSuchUpload'));
+
+        await expect(complete()).resolves.toEqual({
+          publicId: 'a1B2c3D4e5F',
+          status: VideoStatus.PROCESSING,
+        });
+
+        expect(videoRepository.update).toHaveBeenCalledTimes(1);
+        expect(videoProcessingProducer.enqueue).toHaveBeenCalledWith(
+          'video-id',
+        );
+      },
+    );
+
+    it('should throw UploadNotInProgressException when neither the session nor the object exists', async () => {
+      videoRepository.findOne.mockResolvedValue(buildVideo());
+      storageService.listParts.mockRejectedValue(s3Error('NoSuchUpload'));
+      storageService.headObject.mockRejectedValue(s3Error('NotFound'));
+
+      await expect(complete()).rejects.toBeInstanceOf(
+        UploadNotInProgressException,
+      );
+      expect(videoRepository.update).not.toHaveBeenCalled();
+      expect(videoProcessingProducer.enqueue).not.toHaveBeenCalled();
+    });
+
     it('should answer as a replay when a concurrent call left draft first', async () => {
       videoRepository.findOne
         .mockResolvedValueOnce(buildVideo())
