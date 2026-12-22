@@ -43,6 +43,7 @@
   - **Canal ausente:** usuário autenticado sem canal é invariante quebrada (o cadastro cria os dois juntos); o serviço lança `Error` simples (500), já que o Error Catalog não prevê código para isso.
   - **Validação das variáveis `VIDEO_*`:** o Joi limita a parte a 5 MiB a 5 GiB (limites do multipart S3) e as expirações a 7 dias (máximo da assinatura SigV4); sem teste novo no `env.validation.integration-spec`, que o plano não lista.
   - **Correção fora do SI, commit próprio:** o `beforeAll` do `migrations.integration-spec.ts` derrubava as tabelas com `Promise.all`; com a FK de `videos` (SI-03.3) os `DROP ... CASCADE` concorrentes deram deadlock, o banco de dev ficou só com `channels` e a suíte inteira caiu. Agora um único `DROP TABLE` e um único `DROP TYPE`.
+  - **Correção posterior, na revisão da entrega:** `npm test` sem `--runInBand` rodava os arquivos em paralelo sobre o mesmo banco e falhava; `maxWorkers: 1` foi para a configuração do Jest no `package.json`, como já era no e2e.
   - **Timeout do Jest, commit próprio:** com o `VideosModule` no `AppModule`, a subida a frio do app (AWS SDK lido do `node_modules` montado do Windows) passa dos 5 s padrão no primeiro `beforeAll` do `auth.e2e-spec`; `testTimeout: 30000` nas duas configs do Jest, no lugar de mais um `30_000` por hook (o projeto já tinha 14).
   - **Fim de linha:** o prettier gravou em LF os arquivos tocados que estavam em CRLF na cópia de trabalho; o índice já é LF (`core.autocrlf=true`), então o diff só tem as linhas alteradas.
 
@@ -84,6 +85,7 @@
   - **Classificação do erro do `ffprobe`:** código diferente de zero com `Invalid data found when processing input` ou `moov atom not found` no stderr vira `MediaUnreadableError` (sem retentativa); qualquer outro (403, DNS, I/O, timeout, falha ao iniciar o processo) vira `MediaProcessingError`, recuperável. Na dúvida, o erro é tratado como recuperável.
   - **Duração ausente:** stream de vídeo sem duração no `format` nem no stream, ou sem largura, altura ou codec, lança `MediaUnreadableError`, porque o contrato do GET exige esses campos em `ready`.
   - **Timeouts por injeção:** 60 s e 120 s ficam no token `FFMPEG_TIMEOUTS` provido pelo `MediaModule`; o teste de integração sobrescreve com 1 s para provar o `SIGKILL` contra um servidor HTTP local que não responde.
+  - **Correção posterior, na revisão da entrega:** uma playlist HLS ou DASH enviada como `video/mp4` fazia o `ffprobe` requisitar os endereços listados nela, de dentro da rede do Compose. `ffprobe` e `ffmpeg` passaram a usar `-format_whitelist` com formatos autocontidos; formato fora da lista vira `MediaUnreadableError`, sem retentativa. Quatro testes de integração novos.
   - **Mensagens dos erros:** `NoVideoStreamError` e `MediaUnreadableError` já trazem o texto do `failure_reason` do Error Catalog; todas as mensagens geradas a partir do stderr passam pelo `sanitizeMediaError`.
 
 ### SI-03.9 — Criar o worker: processamento do vídeo, thumbnail e transições de status
@@ -95,6 +97,7 @@
   - **Falha final no evento `failed`:** o BullMQ incrementa `attemptsMade` antes de emitir o evento, então `attemptsMade >= attempts` marca a última tentativa; o listener trata o próprio erro, porque o worker não aguarda a promise dele. Motivo vazio vira `Video processing failed`.
   - **Validade da URL de entrada:** 15 min (`INPUT_URL_EXPIRY_SECONDS`), para cobrir o `ffprobe` (60 s) e o `ffmpeg` da thumbnail (120 s) sobre a mesma URL.
   - **Critérios de aceite conferidos ao vivo:** só o primeiro (`docker compose up -d worker` sobe o consumidor e o log mostra `Consuming queue "video-processing" without an HTTP server`). O fluxo pelo endpoint de conclusão, as 3 tentativas com o storage parado e a reentrega ficam provados nos testes de integração e unitários deste SI e no e2e do SI-03.11.
+  - **Correção posterior, na revisão da entrega:** num clone limpo, o worker subia antes do `npm install`, saía com código 127 e não voltava. O serviço ganhou `restart: on-failure`; `unless-stopped` foi descartado porque religaria só o worker, sem o banco, ao reiniciar o Docker.
   - **Primeira compilação lenta:** o `nest start --watch` do worker levou cerca de 6 min no volume do Windows (concorrendo com a suíte); depois o worker sobe em segundos. `nestjs-api` e `worker` dividem o `dist/` pelo volume; não é problema hoje porque o `nestjs-api` não roda o `start:dev` por padrão.
   - **Objetos deixados no bucket:** o teste de integração do worker grava original e thumbnail por execução e não os remove (o `StorageService` não tem remoção de objeto), como nos SIs 03.6 e 03.7.
 

@@ -16,6 +16,19 @@ import {
 
 const execFileAsync = promisify(execFile);
 
+// Playlists that make FFmpeg fetch another address while reading the input.
+const HLS_PLAYLIST = (target: string) => `#EXTM3U
+#EXT-X-VERSION:3
+#EXT-X-TARGETDURATION:5
+#EXT-X-MEDIA-SEQUENCE:0
+#EXTINF:5.0,
+${target}
+#EXT-X-ENDLIST
+`;
+const DASH_MANIFEST = (target: string) => `<?xml version="1.0"?>
+<MPD xmlns="urn:mpeg:dash:schema:mpd:2011" type="static" mediaPresentationDuration="PT5S" profiles="urn:mpeg:dash:profile:isoff-on-demand:2011"><Period><AdaptationSet mimeType="video/mp4"><Representation id="1" bandwidth="1" codecs="avc1"><SegmentList><SegmentURL media="${target}"/></SegmentList></Representation></AdaptationSet></Period></MPD>
+`;
+
 async function generate(args: string[]): Promise<void> {
   await execFileAsync('ffmpeg', ['-v', 'error', '-y', ...args]);
 }
@@ -29,6 +42,7 @@ describe('FfmpegService (integration)', () => {
   let textFile: string;
   let server: Server;
   let serverOrigin: string;
+  let internalRequests: string[];
 
   beforeAll(async () => {
     const module = await Test.createTestingModule({
@@ -69,10 +83,22 @@ describe('FfmpegService (integration)', () => {
     await generate([...tone, '-c:a', 'aac', audioOnly]);
     await writeFile(textFile, 'this is plain text, not media\n');
 
-    // Answers 403 on /forbidden and never answers anything else, to simulate a stalled read.
+    // Answers 403 on /forbidden, a playlist on /hls and /dash, 404 on /internal, and never answers
+    // anything else, to simulate a stalled read.
     server = createServer((req, res) => {
-      if (req.url?.startsWith('/forbidden')) {
+      const url = req.url ?? '';
+      const target = `${serverOrigin}/internal.ts`;
+      if (url.startsWith('/forbidden')) {
         res.writeHead(403).end();
+      } else if (url.startsWith('/hls')) {
+        res.writeHead(200, { 'Content-Type': 'video/mp4' });
+        res.end(HLS_PLAYLIST(target));
+      } else if (url.startsWith('/dash')) {
+        res.writeHead(200, { 'Content-Type': 'video/mp4' });
+        res.end(DASH_MANIFEST(target));
+      } else if (url.startsWith('/internal')) {
+        internalRequests.push(url);
+        res.writeHead(404).end();
       }
     });
     await new Promise<void>((resolve) =>
@@ -86,6 +112,10 @@ describe('FfmpegService (integration)', () => {
     server.closeAllConnections();
     await new Promise<void>((resolve) => server.close(() => resolve()));
     await rm(workDir, { recursive: true, force: true });
+  });
+
+  beforeEach(() => {
+    internalRequests = [];
   });
 
   describe('probe', () => {
@@ -119,6 +149,16 @@ describe('FfmpegService (integration)', () => {
         MediaUnreadableError,
       );
     });
+
+    it.each(['hls', 'dash'])(
+      'should reject a %s playlist without requesting the addresses it lists',
+      async (kind) => {
+        await expect(service.probe(`${serverOrigin}/${kind}`)).rejects.toThrow(
+          MediaUnreadableError,
+        );
+        expect(internalRequests).toEqual([]);
+      },
+    );
 
     it('should throw a recoverable error without the URL when the read is refused', async () => {
       const url = `${serverOrigin}/forbidden?X-Amz-Signature=secret-signature`;
@@ -161,5 +201,15 @@ describe('FfmpegService (integration)', () => {
       ]);
       expect(stdout.trim()).toBe('1280,720');
     });
+
+    it.each(['hls', 'dash'])(
+      'should reject a %s playlist without requesting the addresses it lists',
+      async (kind) => {
+        await expect(
+          service.extractThumbnail(`${serverOrigin}/${kind}`, 3),
+        ).rejects.toThrow(MediaProcessingError);
+        expect(internalRequests).toEqual([]);
+      },
+    );
   });
 });

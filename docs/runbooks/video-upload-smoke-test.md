@@ -12,8 +12,7 @@ No host, dentro de `nestjs-project/`, com o `.env` criado a partir do `.env.exam
 docker compose up -d
 docker compose exec nestjs-api npm install                # só na primeira vez
 docker compose exec nestjs-api npm run migration:run
-docker compose up -d worker                               # sobe o worker caso ele tenha saído antes do npm install
-docker compose logs worker                                # espere: Consuming queue "video-processing" without an HTTP server
+docker compose logs worker                                # reinicia sozinho até o npm install terminar; espere: Consuming queue "video-processing" without an HTTP server
 ```
 
 Em um **segundo terminal**, suba a API e deixe rodando:
