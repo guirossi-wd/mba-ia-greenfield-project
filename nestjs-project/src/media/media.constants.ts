@@ -19,8 +19,25 @@ export const THUMBNAIL_POSITION = {
   MIN_DURATION_SECONDS: 1,
 } as const;
 
-// ffprobe errors that mean the content itself is not media, so a retry cannot succeed.
+// Self-contained formats accepted as input. Playlists (HLS, DASH, concat) are left out because
+// FFmpeg would request the addresses they list, from inside the Compose network.
+export const ALLOWED_INPUT_FORMATS = [
+  'mov',
+  'mp4',
+  'matroska',
+  'webm',
+  'avi',
+  'mpegts',
+  'mpeg',
+  'flv',
+  'asf',
+  'ogg',
+  'mxf',
+].join(',');
+
+// ffprobe errors that mean the content itself is not accepted media, so a retry cannot succeed.
 export const UNREADABLE_MEDIA_PATTERNS = [
+  /Format not on whitelist/i,
   /Invalid data found when processing input/i,
   /moov atom not found/i,
 ];

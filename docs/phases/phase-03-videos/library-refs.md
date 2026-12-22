@@ -1,7 +1,7 @@
 ---
 libs:
   "@nestjs/bullmq":
-    version: "^12.0.2"
+    version: "^11.0.5"
     context7_id: "/nestjs/docs.nestjs.com"
     fetched_at: "2026-12-19T18:31:32-03:00"
   bullmq:
@@ -9,7 +9,7 @@ libs:
     context7_id: "/websites/bullmq_io"
     fetched_at: "2026-12-19T18:31:32-03:00"
   ioredis:
-    version: "^6.2.0"
+    version: "^5.11.1"
     context7_id: "/redis/ioredis"
     fetched_at: "2026-12-19T18:31:32-03:00"
   "@aws-sdk/client-s3":
@@ -26,7 +26,7 @@ sources_mtime:
 
 # phase-03-videos — Library References
 
-Distilled docs for libraries decided in this slice. Pulled via Context7. Versions are the latest published on npm at fetch time (none is installed yet); `@nestjs/bullmq@12` declares peers `@nestjs/common`/`@nestjs/core` `^10 || ^11 || ^12` (project uses `^11`) and `bullmq` `^3 || … || ^6`. Re-fetch when the underlying TD changes.
+Distilled docs for libraries decided in this slice. Pulled via Context7. Versions are the ones installed in `nestjs-project/package.json`. Two differ from the latest published at fetch time, changed during implementation (see `progress.md`): `@nestjs/bullmq` stays on 11 because 12 is ESM-only and Jest (CommonJS) does not load it (SI-03.6); `ioredis` stays on 5 because `typeorm@0.3.28` declares the peer `ioredis@^5.0.4` (SI-03.1). The APIs described below exist in the installed versions. Re-fetch when the underlying TD changes.
 
 ## Infrastructure images (not npm libraries)
 
