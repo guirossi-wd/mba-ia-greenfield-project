@@ -530,6 +530,7 @@ Completes the multipart upload, verifies the stored size, moves the video to `pr
 
 **Behavior by current status:**
 - `draft` with an active session → `ListParts` (sum of part sizes and part numbers must match `fileSize` and `partCount`), `CompleteMultipartUpload` with the client `parts`, `HeadObject` on `videos/{id}/original` (size must equal the declared `fileSize`), then one update `status = 'processing'`, `file_size = <HeadObject size>`, `upload_id = null`, then enqueue `video.process` with `jobId = id`.
+- `draft` whose session no longer exists in the storage (`NoSuchUpload`: an earlier or concurrent call completed the object but the update did not happen) → go straight to `HeadObject` and continue as above; when the object does not exist either, answer `409 UPLOAD_NOT_IN_PROGRESS`.
 - `processing` → no storage call and no database write; enqueue again with the same `jobId` (a no-op when the job already exists; repairs a lost enqueue) and answer 200.
 - `ready` or `failed` → no side effect; answer 200 with the current status.
 
@@ -540,7 +541,7 @@ Completes the multipart upload, verifies the stored size, moves the video to `pr
 **Error responses:**
 - 400 VALIDATION_ERROR: `parts` missing, empty or malformed
 - 404 VIDEO_NOT_FOUND: unknown, malformed or not owned `publicId`
-- 409 UPLOAD_NOT_IN_PROGRESS: status `draft` with no active session (aborted)
+- 409 UPLOAD_NOT_IN_PROGRESS: status `draft` with no active session (aborted), in the database or in the storage
 - 409 UPLOAD_INCOMPLETE: parts missing, total size different from `fileSize`, or the storage rejected the part list (`InvalidPart`, `InvalidPartOrder`); the session is kept so the client can upload the missing parts and retry
 
 ---

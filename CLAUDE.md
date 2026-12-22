@@ -10,21 +10,49 @@ More info in the project overview: [docs/project-plan.md](docs/project-plan.md)
 
 This is a monorepo with two main areas:
 
-- `nestjs-project/` — Backend API (NestJS 11, TypeScript, Express). Contains modules for users, channels, videos, comments, etc.
+- `nestjs-project/` — Backend API (NestJS 11, TypeScript, Express) and the video worker, in the same codebase. Modules for auth, users, channels, mail and videos; comments, likes and subscriptions are planned.
 - `docs/` — Project documentation, architecture diagrams, and planning.
-- `next-frontend/` (Next.js) — not yet initialized
+- `next-frontend/` — Frontend (Next.js). It has the authentication screens; there are no video screens yet.
 
 ## Architecture (C4 Container Diagram)
 
 See `docs/diagrams/software-arch.mermaid` for the full diagram. Key containers:
 
-- **Frontend** (Next.js) → calls API via REST, streams from Object Storage
-- **API** (Nest.js) → business rules, auth, reads/writes DB, uploads to storage, publishes jobs to queue, sends emails
-- **Video Worker** (FFmpeg) → consumes jobs from queue, processes videos, updates DB and storage
-- **Database** (PostgreSQL) → users, channels, videos, comments, likes
-- **Object Storage** (S3/MinIO) → video files and thumbnails
-- **Message Queue** (TBD) → video processing job queue
+- **Frontend** (Next.js) → calls API via REST; uploads to and streams from Object Storage through presigned URLs
+- **API** (Nest.js) → business rules, auth, reads/writes DB, starts uploads and signs storage URLs, publishes jobs to queue, sends emails. Video bytes never go through the API.
+- **Video Worker** (Nest.js + FFmpeg) → Compose service `worker`, same code as the API with its own entrypoint and no HTTP server; consumes jobs from queue, processes videos, updates DB and storage
+- **Database** (PostgreSQL) → users, channels and videos today; comments and likes are planned
+- **Object Storage** (MinIO locally, S3 API) → Compose service `storage`; video files and thumbnails
+- **Message Queue** (BullMQ on Valkey) → Compose service `queue`; video processing job queue
 - **Email Service** (SMTP) → account confirmation and password recovery
+
+## Videos
+
+Code in `nestjs-project/src/`:
+
+- `videos/` — entity, endpoints and business rules
+- `storage/` — S3 clients, presigned URLs and object keys
+- `video-processing/` — queue registration and job producer (API side)
+- `media/` — `ffprobe` and `ffmpeg` adapter
+- `worker/` — job consumer and processing service; entrypoint in `src/worker.ts`
+
+Endpoints, all authenticated and restricted to the owner of the video (anyone else gets 404):
+
+| Endpoint | Effect |
+|---|---|
+| `POST /videos` | Creates the draft in the caller's channel, starts a multipart upload and returns one presigned URL per part |
+| `GET /videos/:publicId/upload/parts` | Signs new URLs for the active upload |
+| `POST /videos/:publicId/upload/complete` | Completes the upload, moves the video to `processing` and enqueues the job; idempotent |
+| `DELETE /videos/:publicId/upload` | Aborts the upload; the video stays a draft |
+| `GET /videos/:publicId` | Status, metadata and thumbnail URL |
+| `GET /videos/:publicId/stream` | Presigned playback URL; the storage answers `Range` with 206 |
+| `GET /videos/:publicId/download` | Presigned URL that downloads the file with its original name |
+
+- **Status:** `draft` → `processing` → `ready` or `failed`. A job is attempted up to 3 times; a file without a video stream, or that `ffprobe` rejects as invalid data, fails at once. The reason is stored in the video.
+- **Upload:** up to 10 GiB, in 100 MiB parts sent straight to the storage.
+- **Unique URL:** `publicId`, 11 random characters `[0-9A-Za-z]` with a unique index.
+- **Objects:** `videos/{videoId}/original` and `videos/{videoId}/thumbnail.jpg`.
+- Manual test with a large file: [docs/runbooks/video-upload-smoke-test.md](docs/runbooks/video-upload-smoke-test.md). Abandoned uploads are not cleaned up automatically yet.
 
 ## Docker Networking
 
@@ -36,6 +64,8 @@ Inside a container, `localhost` refers to the container itself, not the host mac
 - **Wrong:** `DB_HOST=localhost`
 
 This applies to all environment variables, configuration files, and code that references service hosts.
+
+**One exception:** `STORAGE_PUBLIC_ENDPOINT` (`http://localhost:9000` in development). A presigned URL signs the host, so URLs returned to clients outside Docker must be signed with the address the client uses. The application only signs with it and never sends requests to it; every request between containers uses `STORAGE_ENDPOINT=http://storage:9000`.
 
 ## Working Principles
 
