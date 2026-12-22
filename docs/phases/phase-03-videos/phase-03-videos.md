@@ -671,7 +671,7 @@ Error response format inherited from phase-02-auth/TD-07: `{ statusCode, error, 
 | Situation | Retry | Stored reason |
 |-----------|-------|---------------|
 | Input has no video stream | No (`UnrecoverableError`) | `No video stream found in the uploaded file` |
-| `ffprobe` cannot read the input as media | No (`UnrecoverableError`) | `Uploaded file is not a readable video` plus the first `ffprobe` error line, sanitized |
+| `ffprobe` cannot read the input as media, or its format is not in the accepted list (playlists such as HLS and DASH) | No (`UnrecoverableError`) | `Uploaded file is not a readable video` plus the first `ffprobe` error line, sanitized |
 | Storage unreachable, presigned GET fails, `ffmpeg` timeout or non-zero exit | Yes, up to 3 attempts | Last error message, sanitized, after the final attempt |
 
 Sanitizing removes every URL (the presigned input URL carries its signature in the query string) and truncates to 1000 characters; logs follow the same rule.
@@ -702,6 +702,8 @@ Queue `video-processing` on the Valkey server (phase-03-videos/TD-01), job name 
 4. Run `ffmpeg -ss <t>` on the same URL for one JPEG frame scaled to 1280px wide keeping aspect ratio; `t` = 10% of the duration capped at 10s, `0` when the duration is under 1s. Upload it to `videos/{id}/thumbnail.jpg` (overwrite on reprocess).
 5. One update: metadata columns and `status = 'ready'`, conditioned on `status = 'processing'`.
 6. On the final failure (unrecoverable, or `attemptsMade` reached `attempts`): update `status = 'failed'` and `failure_reason`, conditioned on `status = 'processing'`.
+
+`ffprobe` and `ffmpeg` run with `-format_whitelist`, limited to self-contained formats (`ALLOWED_INPUT_FORMATS`): a playlist uploaded as a video would make FFmpeg request the addresses it lists from inside the Compose network.
 
 Every `spawn` call has a timeout (`ffprobe` 60s, thumbnail `ffmpeg` 120s); a timeout kills the process and counts as a recoverable error.
 

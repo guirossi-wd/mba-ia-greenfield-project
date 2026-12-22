@@ -72,8 +72,8 @@ docker compose exec nestjs-api npm install
 # Cria o schema do banco (obrigatório — synchronize está desabilitado)
 docker compose exec nestjs-api npm run migration:run
 
-# Sobe o worker de novo (na primeira vez ele encerra, porque as dependências ainda não existiam)
-docker compose up -d worker
+# O worker reinicia sozinho até as dependências existirem; espere "Consuming queue"
+docker compose logs worker
 
 # Sobe o servidor de desenvolvimento em watch mode
 docker compose exec -d nestjs-api npm run start:dev
@@ -112,12 +112,12 @@ A aplicação ficará disponível em **http://localhost:3001**.
 
 ```bash
 cd nestjs-project
-docker compose exec nestjs-api npm test -- --runInBand # unitários + integração
+docker compose exec nestjs-api npm test               # unitários + integração
 docker compose exec nestjs-api npm run test:e2e       # end-to-end (HTTP via supertest)
 docker compose exec nestjs-api npm run test:cov       # cobertura
 ```
 
-Sufixos: `*.spec.ts` (unitário), `*.integration-spec.ts` (integração com banco real), `*.e2e-spec.ts` (end-to-end). Testes de integração/e2e rodam com `--runInBand` e usam o storage e a fila reais; o e2e do fluxo de vídeo exige o serviço `worker` no ar.
+Sufixos: `*.spec.ts` (unitário), `*.integration-spec.ts` (integração com banco real), `*.e2e-spec.ts` (end-to-end). Os testes rodam um arquivo por vez (`maxWorkers: 1` no Jest), porque dividem o mesmo banco, e usam o storage e a fila reais; o e2e do fluxo de vídeo exige o serviço `worker` no ar.
 
 ### Frontend (Vitest + Playwright)
 
